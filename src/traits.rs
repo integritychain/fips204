@@ -149,6 +149,45 @@ pub trait Signer {
         self.try_sign_with_rng(&mut OsRng, message, ctx)
     }
 
+    /// Attempt to sign the given multipart message, returning a digital signature on success, or an error if
+    /// something went wrong. This function utilizes the **OS default** random number generator.
+    /// Within one attempt, signing avoids branches on secret data. The rejection loop in
+    /// FIPS 204 Algorithm 7, `ML-DSA.Sign_internal`, may repeat, so the number of attempts is
+    /// not constant. The OS random number generator and `rho` (stored in the public key) are
+    /// not treated as secret.
+    ///
+    /// # Errors
+    /// Returns an error when the random number generator fails or the `ctx` is longer than 255 bytes,
+    /// or when signing exceeds the FIPS 204 Appendix C limit of 814 attempts, which only a malformed
+    /// private key reaches; propagates internal errors.
+    ///
+    /// # Examples
+    /// ```rust
+    /// # use std::error::Error;
+    /// # fn main() -> Result<(), Box<dyn Error>> {
+    /// # #[cfg(all(feature = "ml-dsa-65", feature = "default-rng"))] {
+    /// use fips204::ml_dsa_65; // Could also be ml_dsa_44 or ml_dsa_87.
+    /// use fips204::traits::{KeyGen, SerDes, Signer, Verifier};
+    ///
+    /// let message = [0u8, 1, 2, 3];
+    /// let message2 = [4_u8, 5, 6, 7];
+    /// let full_message = [0u8, 1, 2, 3, 4, 5, 6, 7];
+    ///
+    /// // Generate key pair and signature
+    /// let (pk, sk) = ml_dsa_65::KG::try_keygen()?; // Generate both public and secret keys
+    /// let sig = sk.try_sign_multipart(&[&message,&message2], &[0])?; // Use the secret key to generate a message signature
+    /// let v = pk.verify(&full_message, &sig, &[0]); // Use the public to verify message signature
+    /// assert!(v);
+    /// # }
+    /// # Ok(())}
+    /// ```
+    #[cfg(feature = "default-rng")]
+    fn try_sign_multipart(
+        &self, messages: &[&[u8]], ctx: &[u8],
+    ) -> Result<Self::Signature, &'static str> {
+        self.try_sign_multipart_with_rng(&mut OsRng, messages, ctx)
+    }
+
     /// Attempt to sign the given message, returning a digital signature on success, or an error if
     /// something went wrong. This function utilizes the **provided** random number generator.
     /// Within one attempt, signing avoids branches on secret data. The rejection loop in
@@ -242,13 +281,16 @@ pub trait Signer {
     /// use fips204::traits::{KeyGen, SerDes, Signer, Verifier};
     /// use rand_chacha::rand_core::SeedableRng;
     ///
-    /// let message = [0u8, 1, 2, 3, 4, 5, 6, 7];
+    /// let message = [0u8, 1, 2, 3];
+    /// let message2 = [4_u8, 5, 6, 7];
+    /// let full_message = [0u8, 1, 2, 3, 4, 5, 6, 7];
+    ///
     /// let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(123);
     ///
     /// // Generate key pair and signature
     /// let (pk, sk) = ml_dsa_65::KG::try_keygen_with_rng(&mut rng)?;  // Generate both public and secret keys
-    /// let sig = sk.try_sign_with_seed(&[0u8;32], &message, &[0])?;  // Use the secret key to generate a message signature
-    /// let v = pk.verify(&message, &sig, &[0]); // Use the public to verify message signature
+    /// let sig = sk.try_sign_multipart_with_seed(&[0u8;32], &[&message,&message2], &[0])?;  // Use the secret key to generate a message signature
+    /// let v = pk.verify(&full_message, &sig, &[0]); // Use the public to verify message signature
     /// assert!(v);
     /// # }
     /// # Ok(())}
@@ -257,6 +299,45 @@ pub trait Signer {
         &self, seed: &[u8; 32], message: &[u8], ctx: &[u8],
     ) -> Result<Self::Signature, &'static str> {
         self.try_sign_with_rng(&mut DummyRng { data: *seed }, message, ctx)
+    }
+
+    /// Attempt to sign the given multipart message, returning a digital signature on success, or an error if
+    /// something went wrong. This function utilizes the **provided seed to support (less common)
+    /// deterministic signatures**. Within one attempt, signing avoids branches on secret data.
+    /// The rejection loop in FIPS 204 Algorithm 7, `ML-DSA.Sign_internal`, may repeat, so the
+    /// number of attempts is not constant. `rho`, stored in the public key, is not treated as secret.
+    ///
+    /// # Errors
+    /// Returns an error when the `ctx` is longer than 255 bytes, or when signing exceeds the
+    /// FIPS 204 Appendix C limit of 814 attempts, which only a malformed private key reaches;
+    /// propagates internal errors.
+    ///
+    /// # Examples
+    /// ```rust
+    /// # use std::error::Error;
+    /// # fn main() -> Result<(), Box<dyn Error>> {
+    /// # #[cfg(feature = "ml-dsa-65")] {
+    /// use fips204::ml_dsa_65; // Could also be ml_dsa_44 or ml_dsa_87.
+    /// use fips204::traits::{KeyGen, SerDes, Signer, Verifier};
+    /// use rand_chacha::rand_core::SeedableRng;
+    ///
+    /// let message = [0u8, 1, 2, 3];
+    /// let message2 = [4u8, 5, 6, 7];
+    /// let full_message = [0u8, 1, 2, 3, 4, 5, 6, 7];
+    /// let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(123);
+    ///
+    /// // Generate key pair and signature
+    /// let (pk, sk) = ml_dsa_65::KG::try_keygen_with_rng(&mut rng)?;  // Generate both public and secret keys
+    /// let sig = sk.try_sign_multipart_with_seed(&[0u8;32], &[&message,&message2], &[0])?;  // Use the secret key to generate a message signature
+    /// let v = pk.verify(&full_message, &sig, &[0]); // Use the public to verify message signature
+    /// assert!(v);
+    /// # }
+    /// # Ok(())}
+    /// ```
+    fn try_sign_multipart_with_seed(
+        &self, seed: &[u8; 32], messages: &[&[u8]], ctx: &[u8],
+    ) -> Result<Self::Signature, &'static str> {
+        self.try_sign_multipart_with_rng(&mut DummyRng { data: *seed }, messages, ctx)
     }
 
     /// Attempt to sign a precomputed digest, returning a HashML-DSA signature on success, or an
