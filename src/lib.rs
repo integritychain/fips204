@@ -20,11 +20,9 @@
 //
 #![doc = include_str!("../README.md")]
 
-
 // TODO Roadmap
 //  1. Always more testing...
 //  2. Performance optimizations
-
 
 // Implements FIPS 204 Module-Lattice-Based Digital Signature Standard.
 // See <https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.204.pdf>
@@ -153,7 +151,6 @@ fn check_pre_hash(hash: &[u8], hash_oid: &[u8]) -> Result<(), &'static str> {
 const Q: i32 = 8_380_417; // 2^23 - 2^13 + 1 = 0x7FE001; page 15 table 1 first row
 const ZETA: i32 = 1753; // See section 2.5 of FIPS 204; page 15 table 1 second row
 const D: u32 = 13; // See page 15 table 1 third row
-
 
 // This common functionality is injected into each security parameter set namespace, and is
 // largely a lightweight wrapper into the ml_dsa functions.
@@ -326,7 +323,7 @@ macro_rules! functionality {
 
                 // 10: 𝑀 ′ ← BytesToBits(IntegerToBytes(0, 1) ∥ IntegerToBytes(|𝑐𝑡𝑥|, 1) ∥ 𝑐𝑡𝑥) ∥ 𝑀
                 // Note: step 6 of sign_internal() is done here, as µ ← H(BytesToBits(tr)||𝑀′, 64)
-                let mu = ml_dsa::mu(&[&self.tr, &[0u8], &[ctx.len().to_le_bytes()[0]], ctx, message]);
+                let mu = ml_dsa::mu(&[&self.tr, &[0u8], &[ctx.len().to_le_bytes()[0]], ctx],&[message]);
 
                 // 11: 𝜎 ← ML-DSA.Sign_internal(𝑠𝑘, 𝑀 ′ , 𝑟𝑛𝑑)
                 let sig = ml_dsa::sign_internal::<CTEST, K, L, LAMBDA_DIV4, SIG_LEN, SK_LEN, W1_LEN>(
@@ -376,7 +373,7 @@ macro_rules! functionality {
 
                 // 23: 𝑀 ′ ← BytesToBits(IntegerToBytes(1, 1) ∥ IntegerToBytes(|𝑐𝑡𝑥|, 1) ∥ 𝑐𝑡𝑥 ∥ OID ∥ PH𝑀 )
                 // Note: step 6 of sign_internal() is done here, as µ ← H(BytesToBits(tr)||𝑀′, 64)
-                let mu = ml_dsa::mu(&[&self.tr, &[1u8], &[ctx.len().to_le_bytes()[0]], ctx, hash_oid, hash]);
+                let mu = ml_dsa::mu(&[&self.tr, &[1u8], &[ctx.len().to_le_bytes()[0]], ctx, hash_oid],&[hash]);
 
                 // 24: 𝜎 ← ML-DSA.Sign_internal(𝑠𝑘, 𝑀 ′ , 𝑟𝑛𝑑)
                 let sig = ml_dsa::sign_internal::<CTEST, K, L, LAMBDA_DIV4, SIG_LEN, SK_LEN, W1_LEN>(
@@ -419,7 +416,7 @@ macro_rules! functionality {
 
                 // 5: 𝑀′ ← BytesToBits(IntegerToBytes(0, 1) ∥ IntegerToBytes(|ctx|, 1) ∥ ctx) ∥ 𝑀
                 // Note: step 7 of verify_internal() is done here, as µ ← H(BytesToBits(tr)||𝑀′, 64)
-                let mu = ml_dsa::mu(&[&self.tr, &[0u8], &[ctx.len().to_le_bytes()[0]], ctx, message]);
+                let mu = ml_dsa::mu(&[&self.tr, &[0u8], &[ctx.len().to_le_bytes()[0]], ctx],&[message]);
 
                 // 6: return ML-DSA.Verify_internal(pk, 𝑀′, 𝜎)
                 ml_dsa::verify_internal::<CTEST, K, L, LAMBDA_DIV4, PK_LEN, SIG_LEN, W1_LEN>(
@@ -453,7 +450,7 @@ macro_rules! functionality {
 
                 // 18: 𝑀′ ← BytesToBits(IntegerToBytes(1, 1) ∥ IntegerToBytes(|ctx|, 1) ∥ ctx ∥ OID ∥ PH𝑀 )
                 // Note: step 7 of verify_internal() is done here, as µ ← H(BytesToBits(tr)||𝑀′, 64)
-                let mu = ml_dsa::mu(&[&self.tr, &[1u8], &[ctx.len().to_le_bytes()[0]], ctx, hash_oid, hash]);
+                let mu = ml_dsa::mu(&[&self.tr, &[1u8], &[ctx.len().to_le_bytes()[0]], ctx, hash_oid],&[hash]);
 
                 // 19: return ML-DSA.Verify_internal(𝑝𝑘, 𝑀′ , 𝜎)
                 ml_dsa::verify_internal::<CTEST, K, L, LAMBDA_DIV4, PK_LEN, SIG_LEN, W1_LEN>(
@@ -483,7 +480,7 @@ macro_rules! functionality {
                 &self, rng: &mut impl CryptoRngCore, m: &[u8], hedged: bool,
             ) -> Result<[u8; SIG_LEN], &'static str> {
                 // 6: µ ← H(BytesToBits(tr)||𝑀′, 64)
-                let mu = ml_dsa::mu(&[&self.tr, m]);
+                let mu = ml_dsa::mu(&[&self.tr],&[m]);
                 #[allow(deprecated)]
                 self.sign_mu(rng, &mu, hedged)
             }
@@ -521,7 +518,7 @@ macro_rules! functionality {
             #[must_use]
             pub fn verify_internal(&self, m: &[u8], sig: &[u8; SIG_LEN]) -> bool {
                 // 7: µ ← H(BytesToBits(tr)||𝑀′, 64)
-                let mu = ml_dsa::mu(&[&self.tr, m]);
+                let mu = ml_dsa::mu(&[&self.tr],&[m]);
                 #[allow(deprecated)]
                 self.verify_mu(&mu, sig)
             }
@@ -742,14 +739,13 @@ macro_rules! functionality {
             let mut rnd = zeroize::Zeroizing::new([0u8; 32]);
             rng.try_fill_bytes(&mut rnd[..]).map_err(|_| "Random number generator failed")?;
             // Pure ML-DSA framing of `message` with an empty context
-            let mu = ml_dsa::mu(&[&sk.tr, &[0u8], &[0u8], message]);
+            let mu = ml_dsa::mu(&[&sk.tr, &[0u8], &[0u8]],&[message]);
             ml_dsa::sign_internal::<true, K, L, LAMBDA_DIV4, SIG_LEN, SK_LEN, W1_LEN>(
                 BETA, GAMMA1, GAMMA2, OMEGA, TAU, &sk, &mu, &rnd
             )
         }
     };
 }
-
 
 /// # Functionality for the **ML-DSA-44** security parameter set.
 ///
@@ -792,7 +788,6 @@ pub mod ml_dsa_44 {
     functionality!();
 }
 
-
 /// # Functionality for the **ML-DSA-65** security parameter set.
 ///
 /// This includes specific sizes for the
@@ -831,7 +826,6 @@ pub mod ml_dsa_65 {
 
     functionality!();
 }
-
 
 /// # Functionality for the **ML-DSA-87** security parameter set.
 ///

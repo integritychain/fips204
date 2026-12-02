@@ -19,6 +19,38 @@ pub(crate) fn h256_xof(v: &[&[u8]]) -> impl XofReader {
     hasher.finalize_xof()
 }
 
+/// # Replace function pub(crate) fn h256_xof(v: &[&[u8]]) -> impl XofReader
+/// to allow multipart of update before finalize_xof
+/// This allow direct use of multiple buffer message with  api multipart without re-allocating memory
+///
+/// Returns a xof reader for extracting extendable output.
+///
+/// identical results for :
+///  h256_xof(&[b"t1"]) => will be replace by
+///  S256Append::new().update(&[b"t1"],&[&[]]).finalize()
+///
+/// identical results for :
+///  h256_xof(&[b"t1", b"t2"]) => will be replace by
+///  S256Append::new().update(&[b"t1"]).update(&[b"t2"]).finalize()
+///
+/// identical results for :
+///  h256_xof(... with dynamic length at runtime) => not possible without memory reallocation
+///  S256Append::new().update(&[first_array_of_array]).update(&[ second_array_of_array]).finalize()
+pub(crate) struct S256Append(Shake256);
+impl S256Append {
+    pub(crate) fn new() -> Self {
+        S256Append(Shake256::default())
+    }
+    pub(crate) fn append(mut self, v: &[&[u8]]) -> Self {
+        for b in v {
+            self.0.update(b);
+        }
+        self
+    }
+    pub(crate) fn finalize(self) -> impl XofReader {
+        self.0.finalize_xof()
+    }
+}
 
 /// SHAKE256 over the concatenation of `inputs`, squeezed into `out`, for the uses of H with secret
 /// output: ρ′ and K from ξ in key generation, ρ″ from K and rnd in signing, and the mask y from ρ″
@@ -42,7 +74,6 @@ pub(crate) fn shake256_wiped(inputs: &[&[u8]], out: &mut [u8]) {
     }
 }
 
-
 /// Overwrites the stack area that `shake256_wiped()` just used. sha3 0.10 returns each squeezed
 /// block by value and permutes on stack copies of the state, so its own frames can still hold
 /// secret-derived bytes that no wipe in this crate can reach (FIPS 204 §3.6.3). It is called from
@@ -56,7 +87,6 @@ pub(crate) fn scrub_hash_stack() {
     let _ = core::hint::black_box(&area);
 }
 
-
 /// # Function `G(v,d)` of section 3.7 item 2 on bottom of page 14.
 /// Takes a reference to a list of byte-slice references and runs them through Shake128.
 /// Returns a xof reader for extracting extendable output.
@@ -67,7 +97,6 @@ pub(crate) fn g128_xof(v: &[&[u8]]) -> impl XofReader {
     }
     hasher.finalize_xof()
 }
-
 
 /// # Algorithm 29: `SampleInBall(ρ)` on page 36.
 /// Samples a polynomial `c ∈ Rq` with coefficients from `{−1, 0, 1}` and Hamming
@@ -141,7 +170,6 @@ pub(crate) fn sample_in_ball<const CTEST: bool>(tau: i32, rho: &[u8]) -> R {
     c
 }
 
-
 /// # Algorithm 30: `RejNTTPoly(ρ)` on page 37.
 /// Samples a polynomial ∈ `Tq`.
 ///
@@ -186,7 +214,6 @@ pub(crate) fn rej_ntt_poly<const CTEST: bool>(rhos: &[&[u8]]) -> T {
     // 11: return a_hat
     a_hat
 }
-
 
 /// # Algorithm 31 RejBoundedPoly(ρ) on page 37.
 /// Samples an element `a ∈ Rq` with coefficients in `[−η, η]` computed via rejection
@@ -273,7 +300,6 @@ pub(crate) fn rej_bounded_poly<const CTEST: bool>(eta: i32, rhos: &[&[u8]]) -> R
     a
 }
 
-
 /// # Algorithm 32 ExpandA(ρ) on page 38.
 /// Samples a k × ℓ matrix `cap_a_hat` of elements of `T_q`.
 ///
@@ -298,7 +324,6 @@ pub(crate) fn expand_a<const CTEST: bool, const K: usize, const L: usize>(
     });
     cap_a_hat
 }
-
 
 /// # Algorithm 33: `ExpandS(ρ)` on page 38.
 /// Samples vectors `s1 ∈ R^ℓ_q` and `s2 ∈ R^k_q`, each with coefficients in
@@ -338,7 +363,6 @@ pub(crate) fn expand_s<const CTEST: bool, const K: usize, const L: usize>(
     (s1, s2)
 }
 
-
 /// # Algorithm 34: `ExpandMask(ρ,µ)` from page 38.
 /// Samples a vector `s ∈ R^ℓ_q` such that each polynomial `s_j` has coefficients
 /// between `−γ_1 + 1` and `γ_1`. This function is not exposed to untrusted input.
@@ -377,4 +401,38 @@ pub(crate) fn expand_mask<const L: usize>(gamma1: i32, rho: &[u8; 64], mu: u16) 
 
     // 7: return y
     y
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn unit_s256_append_equivalent_to_h256_xof() {
+        // Building composite message with same content
+        let part1 = b"Part1";
+        let part2 = b"2";
+        let part3 = b"the part 3";
+        let multi_part_full_msg = &[part1.as_slice(), part2.as_slice(), part3.as_slice()];
+        let multi_part_2_3_msg = &[part2.as_slice(), part3.as_slice()];
+
+        // Compute hash on each version
+        let mut original = h256_xof(multi_part_full_msg);
+        let mut t1 =
+            S256Append::new().append(&[part1]).append(&[part2]).append(&[part3]).finalize();
+        let mut t2 = S256Append::new().append(&[part1]).append(multi_part_2_3_msg).finalize();
+
+        // Extract result
+        let mut original_buffer = [0_u8; 256];
+        let mut t1_buffer = [0_u8; 256];
+        let mut t2_buffer = [0_u8; 256];
+
+        original.read(original_buffer.as_mut_slice());
+        t1.read(t1_buffer.as_mut_slice());
+        t2.read(t2_buffer.as_mut_slice());
+
+        // Check all is equivalent
+        assert_eq!(original_buffer, t1_buffer);
+        assert_eq!(original_buffer, t2_buffer);
+    }
 }
