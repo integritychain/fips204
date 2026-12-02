@@ -167,7 +167,6 @@ pub(crate) fn key_gen_internal<
 /// Algorithm 8. The caller passes `tr` followed by the pieces of 𝑀′ in order, so nothing is
 /// concatenated.
 pub(crate) fn mu(tr_and_mp: &[&[u8]], mp2: &[&[u8]]) -> [u8; 64] {
-    // let mut h = h256_xof(tr_and_mp);
     let mut h = S256Append::new().append(tr_and_mp).append(mp2).finalize();
     let mut mu = [0u8; 64];
     h.read(&mut mu);
