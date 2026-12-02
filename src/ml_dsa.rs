@@ -3,6 +3,7 @@
 use crate::encodings::{pk_decode, pk_encode, sig_decode, sig_encode, sk_decode, w1_encode};
 use crate::hashing::{
     expand_a, expand_mask, expand_s, h256_xof, sample_in_ball, scrub_hash_stack, shake256_wiped,
+    S256Append,
 };
 use crate::helpers::{
     add_vector_ntt, center_mod, full_reduce32, infinity_norm, mat_vec_mul, mont_reduce,
@@ -16,13 +17,11 @@ use rand_core::CryptoRngCore;
 use sha3::digest::XofReader;
 use zeroize::{Zeroize, Zeroizing};
 
-
 /// The bound on signing attempts in `sign_internal()`, from FIPS 204 Appendix C, Table 3. A
 /// correct key reaches it with probability about 2^−256. A private key whose t0 does not match
 /// its other parts can be rejected on every attempt, and without the bound signing would never
 /// finish. The bound also keeps κ ≤ 813·ℓ, so its 16-bit counter cannot wrap.
 const MAX_SIGN_ATTEMPTS: u16 = 814;
-
 
 /// Bring each coefficient of an unreduced `mat_vec_mul` result into `(-q, q)`.
 ///
@@ -38,7 +37,6 @@ fn partial_reduce_vec<const N: usize>(v: &mut [T; N]) {
         }
     }
 }
-
 
 /// # Algorithm 1: `ML-DSA.KeyGen()` on page 17.
 /// Generates a public-private key pair.
@@ -70,7 +68,6 @@ pub(crate) fn key_gen<
     // 5: return ML-DSA.KeyGen_internal(𝜉)
     Ok(key_gen_internal::<CTEST, K, L, PK_LEN, SK_LEN>(eta, &xi))
 }
-
 
 /// # Algorithm 6: `ML-DSA.KeyGen_internal(ξ)` on page 23.
 /// Generates a public-private key pair.
@@ -166,17 +163,15 @@ pub(crate) fn key_gen_internal<
     (pk, sk)
 }
 
-
 /// Message representative 𝜇 ← H(BytesToBits(𝑡𝑟)||𝑀′, 64), step 6 of Algorithm 7 and step 7 of
 /// Algorithm 8. The caller passes `tr` followed by the pieces of 𝑀′ in order, so nothing is
 /// concatenated.
-pub(crate) fn mu(tr_and_mp: &[&[u8]]) -> [u8; 64] {
-    let mut h = h256_xof(tr_and_mp);
+pub(crate) fn mu(tr_and_mp: &[&[u8]], mp2: &[&[u8]]) -> [u8; 64] {
+    let mut h = S256Append::new().append(tr_and_mp).append(mp2).finalize();
     let mut mu = [0u8; 64];
     h.read(&mut mu);
     mu
 }
-
 
 /// # Algorithm 7: ML-DSA.Sign_internal(𝑠𝑘, 𝑀 ′ , 𝑟𝑛𝑑) on page 25.
 /// Deterministic algorithm to generate a signature for a formatted message 𝑀 ′.
@@ -385,7 +380,6 @@ pub(crate) fn sign_internal<
     ))
 }
 
-
 /// # Algorithm 8: ML-DSA.Verify_internal(𝑝𝑘, 𝑀′, 𝜎) on page 27.
 /// Internal function to verify a signature 𝜎 for a formatted message 𝑀′.
 ///
@@ -426,7 +420,6 @@ pub(crate) fn verify_internal<
     let Some(h) = h else { return false };
 
     debug_assert!(infinity_norm(&z) <= gamma1, "Alg 8: i_norm out of range"); // Fuzz target
-
 
     // 6: tr ← H(pk, 64)
     // --> extracted from public key pre-computes, and used by the caller for µ
@@ -476,7 +469,6 @@ pub(crate) fn verify_internal<
     left && right
 }
 
-
 /// Expand the private/secret key by pre-calculating some constants used in the signing process.
 /// This is only used in the `try_from_bytes()` deserialization functionality.
 ///
@@ -508,7 +500,6 @@ pub(crate) fn expand_private<const K: usize, const L: usize, const SK_LEN: usize
     })
 }
 
-
 /// Expand the public key by pre-calculating some constants used in the signing process.
 /// This is only used in the `try_from_bytes()` deserialization functionality.
 ///
@@ -520,7 +511,6 @@ pub(crate) fn expand_public<const K: usize, const L: usize, const PK_LEN: usize>
     //
     // 1: (ρ,t_1) ← pkDecode(pk)
     let (rho, t_1): (&[u8; 32], [R; K]) = pk_decode(pk)?;
-
 
     // 6: tr ← H(pk, 64)
     let mut h6 = h256_xof(&[pk]);
@@ -536,7 +526,6 @@ pub(crate) fn expand_public<const K: usize, const L: usize, const PK_LEN: usize>
 
     Ok(PublicKey { rho: *rho, tr, t1_d2_hat_mont })
 }
-
 
 /// Generate public key corresponding to a private key
 pub(crate) fn private_to_public_key<const K: usize, const L: usize>(
