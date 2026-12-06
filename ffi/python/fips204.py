@@ -106,7 +106,7 @@ Please report issues at https://github.com/integritychain/fips204/issues
 from __future__ import annotations
 
 """__version__ should track package.version from  ../Cargo.toml"""
-__version__ = "0.5.0"
+__version__ = "0.5.1"
 __author__ = "Daniel Kahn Gillmor <dkg@fifthhorseman.net>"
 __all__ = [
     "ML_DSA_44",

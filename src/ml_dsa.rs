@@ -24,22 +24,6 @@ use zeroize::{Zeroize, Zeroizing};
 const MAX_SIGN_ATTEMPTS: u16 = 814;
 
 
-/// Bring each coefficient of an unreduced `mat_vec_mul` result into `(-q, q)`.
-///
-/// `inv_ntt` adds all 256 coefficients with no reduction on the low butterfly
-/// leg, so the sum of those inputs has to fit in `i32`. One `partial_reduce32`
-/// per coefficient gives `|x| < q`, and then every add and subtract in
-/// `inv_ntt` stays at or below `256·(q−1)`. The helper is congruent modulo `q`
-/// and `inv_ntt` ends in `full_reduce32`, so results that already fit are unchanged.
-fn partial_reduce_vec<const N: usize>(v: &mut [T; N]) {
-    for poly in v {
-        for coeff in &mut poly.0 {
-            *coeff = partial_reduce32(*coeff);
-        }
-    }
-}
-
-
 /// # Algorithm 1: `ML-DSA.KeyGen()` on page 17.
 /// Generates a public-private key pair.
 ///
@@ -109,8 +93,7 @@ pub(crate) fn key_gen_internal<
     let (t_1, t_0): ([R; K], [R; K]) = {
         let cap_a_hat: [[T; L]; K] = expand_a::<CTEST, K, L>(&rho);
         let s_1_hat: [T; L] = ntt(&s_1);
-        let mut as1_hat: [T; K] = mat_vec_mul(&cap_a_hat, &s_1_hat);
-        partial_reduce_vec(&mut as1_hat);
+        let as1_hat: [T; K] = mat_vec_mul(&cap_a_hat, &s_1_hat);
         let t_not_reduced: [R; K] = add_vector_ntt(&inv_ntt(&as1_hat), &s_2);
         let t: [R; K] = core::array::from_fn(|k| {
             R(core::array::from_fn(|n| full_reduce32(t_not_reduced[k].0[n])))
@@ -263,8 +246,7 @@ pub(crate) fn sign_internal<
         // 12: w ← NTT−1(cap_a_hat ◦ NTT(y))
         let w: [R; K] = {
             let y_hat: [T; L] = ntt(&y);
-            let mut ay_hat: [T; K] = mat_vec_mul(&cap_a_hat, &y_hat);
-            partial_reduce_vec(&mut ay_hat);
+            let ay_hat: [T; K] = mat_vec_mul(&cap_a_hat, &y_hat);
             inv_ntt(&ay_hat)
         };
 
@@ -306,15 +288,22 @@ pub(crate) fn sign_internal<
             inv_ntt(&cs2_hat)
         };
 
+        // Steps 20, 21 and 26 add and subtract secret coefficients: `y` is within ±γ1 and the
+        // `inv_ntt()` results are in [0, q), so nothing nears the limits of an i32. The arithmetic
+        // wraps, as in `partial_reduce32()`, so that a release build with overflow checks on has
+        // no overflow-check branch on these values.
+        //
         // 20: z ← y + ⟨⟨c_s_1⟩⟩    ▷ Signer’s response
         z = core::array::from_fn(|l| {
-            R(core::array::from_fn(|n| partial_reduce32(y[l].0[n] + c_s_1[l].0[n])))
+            R(core::array::from_fn(|n| {
+                partial_reduce32(y[l].0[n].wrapping_add(c_s_1[l].0[n]))
+            }))
         });
 
         // 21: r0 ← LowBits(w − ⟨⟨c_s_2⟩⟩)
         let r0: [R; K] = core::array::from_fn(|k| {
             R(core::array::from_fn(|n| {
-                low_bits(gamma2, partial_reduce32(w[k].0[n] - c_s_2[k].0[n]))
+                low_bits(gamma2, partial_reduce32(w[k].0[n].wrapping_sub(c_s_2[k].0[n])))
             }))
         });
 
@@ -346,8 +335,10 @@ pub(crate) fn sign_internal<
             R(core::array::from_fn(|n| {
                 i32::from(make_hint(
                     gamma2,
-                    Q - c_t_0[k].0[n], // no reduce
-                    partial_reduce32(w[k].0[n] - c_s_2[k].0[n] + c_t_0[k].0[n]),
+                    Q.wrapping_sub(c_t_0[k].0[n]), // no reduce
+                    partial_reduce32(
+                        w[k].0[n].wrapping_sub(c_s_2[k].0[n]).wrapping_add(c_t_0[k].0[n]),
+                    ),
                 ))
             }))
         });
@@ -448,10 +439,8 @@ pub(crate) fn verify_internal<
         let c_hat: &T = &ntt(&[c])[0];
         inv_ntt(&core::array::from_fn(|k| {
             T(core::array::from_fn(|n| {
-                partial_reduce32(
-                    az_hat[k].0[n]
-                        - mont_reduce(i64::from(c_hat.0[n]) * i64::from(t1_d2_hat_mont[k].0[n])),
-                )
+                az_hat[k].0[n]
+                    - mont_reduce(i64::from(c_hat.0[n]) * i64::from(t1_d2_hat_mont[k].0[n]))
             }))
         }))
     };
@@ -557,33 +546,18 @@ pub(crate) fn private_to_public_key<const K: usize, const L: usize>(
         T(core::array::from_fn(|n| mont_reduce(i64::from(s_2_hat_mont[k].0[n]))))
     }));
     // correct each coeff such that they are centered around 0
-    let s_2: [R; K] = core::array::from_fn(|k| {
-        R(core::array::from_fn(|n| {
-            if s_2[k].0[n] > (Q / 2) {
-                s_2[k].0[n] - Q
-            } else {
-                s_2[k].0[n]
-            }
-        }))
-    });
+    let s_2: [R; K] =
+        core::array::from_fn(|k| R(core::array::from_fn(|n| center_mod(s_2[k].0[n]))));
 
     let t_0: [R; K] = inv_ntt(&core::array::from_fn(|k| {
         T(core::array::from_fn(|n| mont_reduce(i64::from(t_0_hat_mont[k].0[n]))))
     }));
-    let sk_t_0: [R; K] = core::array::from_fn(|k| {
-        R(core::array::from_fn(|n| {
-            if t_0[k].0[n] > (Q / 2) {
-                t_0[k].0[n] - Q
-            } else {
-                t_0[k].0[n]
-            }
-        }))
-    });
+    let sk_t_0: [R; K] =
+        core::array::from_fn(|k| R(core::array::from_fn(|n| center_mod(t_0[k].0[n]))));
 
     // 5: t ← NTT−1(cap_a_hat ◦ NTT(s_1)) + s_2    ▷ Compute t = As1 + s2
     let t: [R; K] = {
-        let mut as1_hat: [T; K] = mat_vec_mul(&cap_a_hat, &s_1_hat);
-        partial_reduce_vec(&mut as1_hat);
+        let as1_hat: [T; K] = mat_vec_mul(&cap_a_hat, &s_1_hat);
         let t_not_reduced: [R; K] = add_vector_ntt(&inv_ntt(&as1_hat), &s_2);
         core::array::from_fn(|k| R(core::array::from_fn(|n| full_reduce32(t_not_reduced[k].0[n]))))
     };

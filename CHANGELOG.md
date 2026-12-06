@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.5.1 (unreleased)
+
+Security release. No API change. Results are unchanged except on inputs that overflowed, and none is known.
+
+### Security
+- Verifying a crafted public key and signature, or calling `get_public_key` on a crafted private key, could in principle overflow a 32-bit sum: a panic with overflow checks on (debug builds, or `overflow-checks = true`), otherwise a result that may differ from FIPS 204. No such input is known. The inverse NTT now reduces its inputs. Thanks to @AevumBond, @radawson and @1benwheeler. (GHSA-qm6h-6xvj-x26r)
+- In release builds with `overflow-checks = true`, signing compiled to branches on secret coefficients: on their sign in the norm check and, on some targets, on a corner case of `Decompose` and on the sign masks of the reductions. The code is rewritten, and none of these branches remains on x86_64 or aarch64 with rustc 1.85 and 1.100. Thanks to @radawson. (GHSA-76g4-mq38-7mcv)
+
+### Changed
+- Private-key serialization and `get_public_key` center coefficients with masks.
+- The reduction helpers and signing use wrapping arithmetic, so signing is faster with overflow checks on. In default builds signing is about 3–4% slower, because the inverse NTT reduces every input and the norm uses masks.
+- `LICENSE-MIT` names the correct copyright holder, and the Python package metadata uses an SPDX license expression. Thanks to @dkg.
+
 ## 0.5.0 (2026-10-23)
 
 ### Migration from 0.4.x

@@ -181,6 +181,15 @@ jobs:
       - run: ${{ matrix.deps }}
       - run: cargo check --target ${{ matrix.target }} --all-features
       - run: cargo test --release --target ${{ matrix.target }}
+      # Signing is written to compile without a branch on a secret coefficient's sign or high
+      # bits when overflow checks are on (GHSA-76g4-mq38-7mcv). This step only keeps the tests
+      # passing in that build; the absence of those branches is checked on the binary before a
+      # release.
+      - name: Release tests with overflow checks
+        if: matrix.target == 'x86_64-unknown-linux-gnu' && matrix.rust == 'stable'
+        run: cargo test --release --target ${{ matrix.target }}
+        env:
+          RUSTFLAGS: "-Dwarnings -C overflow-checks=on"
       # Debian's 32-bit autopkgtest compiles every target in the dev profile with -C debuginfo=2, and a
       # 32-bit rustc gets only about 3-4 GB. Cap memory the same way (Debian bug #1148395).
       - name: 32-bit compile memory (Debian autopkgtest settings)

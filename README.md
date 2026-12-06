@@ -66,7 +66,8 @@ The Rust [Documentation][docs-link] lives under each **Module** corresponding to
   Expanding the matrix Â from the seed ρ varies too, but ρ is public, carried in the public key.
   Checked by source review and by the [`dudect`][dudect-readme] measurements. The claim is at
   the source level: the compiler and CPU are trusted not to add secret-dependent timing, and the
-  caller's RNG is outside it. Verify uses only public data and makes no constant-time claim.
+  caller's RNG is outside it. It does not cover builds with debug assertions, whose range checks
+  branch on the values they check. Verify uses only public data and makes no constant-time claim.
 * FIPS 204 places specific requirements on randomness (section 3.6.1), hence the exposed `RNG`. RNG
   integration uses **`rand_core` 0.6**: custom generators implement `CryptoRngCore` (`CryptoRng` +
   `RngCore`), which this crate re-exports along with `RngError`. Key generation and signing call

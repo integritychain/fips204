@@ -1,6 +1,6 @@
 // This file implements functionality from FIPS 204 section 7.5 `NTT` and `invNTT`
 
-use crate::helpers::{full_reduce32, mont_reduce, ZETA_TABLE_MONT};
+use crate::helpers::{full_reduce32, mont_reduce, partial_reduce32, ZETA_TABLE_MONT};
 use crate::types::{R, T};
 use crate::Q;
 
@@ -11,6 +11,10 @@ use crate::Q;
 ///
 /// **Input**: polynomial `w(X) = ∑_{j=0}^{255} w_j X^j ∈ R_q` <br>
 /// **Output**: `w_hat = (w_hat[0], ... , w_hat[255]) ∈ T_q`
+///
+/// The output is not reduced. Each of the 8 layers adds or subtracts one `mont_reduce()` result,
+/// so by the bound given there an input of magnitude at most `2^19` (the largest any caller
+/// passes: `z` and `y`) gives outputs of magnitude at most `34_284_016`.
 pub(crate) fn ntt<const KL: usize>(w: &[R; KL]) -> [T; KL] {
     // 1: for j from 0 to 255 do
     // 2: w_hat[j] ← w_j
@@ -82,15 +86,24 @@ pub(crate) fn ntt<const KL: usize>(w: &[R; KL]) -> [T; KL] {
 ///
 /// **Input**: `w_hat` = `(w_hat[0], . . . , w_hat[255]) ∈ T_q` <br>
 /// **Output**: polynomial `w(X) = ∑_{j=0}^{255} w_j X^j ∈ R_q`
+///
+/// The input need not be reduced: callers pass sums of up to `L + 1` Montgomery products, about
+/// `4·q` in magnitude for ML-DSA-87. Each coefficient is first brought into `(−q, q)`, because
+/// the sum leg of the butterfly (step 13) is never reduced and can double in each of the 8
+/// layers. From `(−q, q)`, no addition or subtraction exceeds `256·(q−1) = 2_145_386_496`, which
+/// fits in an `i32`.
 pub(crate) fn inv_ntt<const KL: usize>(w_hat: &[T; KL]) -> [R; KL] {
     //
     #[allow(clippy::cast_possible_truncation)]
     const F_MONT: i64 = 8_347_681_i128.wrapping_mul(1 << 32).rem_euclid(Q as i128) as i64;
+    // The bound above: 256 inputs of magnitude at most q − 1 sum to an `i32`
+    const _: () = assert!(256 * (Q as i64 - 1) <= i32::MAX as i64);
     //
     // 1: for j from 0 to 255 do
-    // 2: w_j ← w_hat[j]
+    // 2: w_j ← w_hat[j]    ▷ reduced into (−q, q), which leaves it congruent modulo q
     // 3: end for
-    let mut w_out: [R; KL] = core::array::from_fn(|x| R(core::array::from_fn(|n| w_hat[x].0[n])));
+    let mut w_out: [R; KL] =
+        core::array::from_fn(|x| R(core::array::from_fn(|n| partial_reduce32(w_hat[x].0[n]))));
 
     // for each element of w_hat
     for w_poly in &mut w_out {
@@ -158,4 +171,139 @@ pub(crate) fn inv_ntt<const KL: usize>(w_hat: &[T; KL]) -> [R; KL] {
 
     // 25: return w
     w_out
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ZETA;
+
+    // The largest magnitude these tests pass to `inv_ntt()`: about twice what any caller can, and
+    // the range over which helpers.rs checks `partial_reduce32()` exhaustively
+    const TOP: i32 = 8 * (Q - 1);
+
+    // base^exp mod q
+    fn pow_mod(base: i64, mut exp: u32) -> i64 {
+        let (mut result, mut square) = (1, base.rem_euclid(i64::from(Q)));
+        while exp > 0 {
+            if exp & 1 == 1 {
+                result = result * square % i64::from(Q);
+            }
+            square = square * square % i64::from(Q);
+            exp >>= 1;
+        }
+        result
+    }
+
+    // Algorithm 42's result from the definition of the transform rather than its butterflies.
+    // Algorithm 41 lists w at the 256 roots of X^256 + 1 in the order ζ_0, −ζ_0, …, ζ_127, −ζ_127,
+    // where ζ_i = ζ^BitRev8(128 + i), so w_j = 256^−1 · ∑_i w_hat[i] · root_i^−j.
+    // Each step is reduced modulo q in an i64, so nothing here can overflow.
+    fn reference_inv_ntt(w_hat: &[i32; 256]) -> [i32; 256] {
+        let q = i64::from(Q);
+        let mut w = [0i64; 256];
+        for (i, &w_hat_i) in w_hat.iter().enumerate() {
+            let bit_rev = u8::try_from(128 + i / 2).expect("at most 255").reverse_bits();
+            let zeta_i = pow_mod(i64::from(ZETA), u32::from(bit_rev));
+            let root = if i % 2 == 0 { zeta_i } else { q - zeta_i };
+            let root_inv = pow_mod(root, 511); // as root^512 = 1
+            let mut power = 1; // root^−j
+            for w_j in &mut w {
+                *w_j = (*w_j + i64::from(w_hat_i).rem_euclid(q) * power) % q;
+                power = power * root_inv % q;
+            }
+        }
+        let f = pow_mod(256, (Q - 2).unsigned_abs()); // 256^−1, by Fermat's little theorem
+        core::array::from_fn(|j| i32::try_from(w[j] * f % q).expect("below q"))
+    }
+
+    // Signs that keep the unreduced sum leg growing: all the same, and alternating in blocks of
+    // each butterfly length (1, 2, …, 128), each starting with either sign
+    fn sign_patterns() -> [[i32; 256]; 18] {
+        core::array::from_fn(|p| {
+            let first = if p % 2 == 0 { 1 } else { -1 };
+            core::array::from_fn(|i| match p / 2 {
+                0 => first,
+                b if (i >> (b - 1)) % 2 == 0 => first,
+                _ => -first,
+            })
+        })
+    }
+
+    // Inputs larger than any caller passes, with the signs that maximize the sums. An i32 that
+    // wrapped in `inv_ntt()` would give a different result modulo q, so this also holds where
+    // overflow checks are off.
+    #[test]
+    fn inv_ntt_matches_its_definition_on_unreduced_inputs() {
+        // q − 1; about the most verification passes (ML-DSA-87); the input in [−TOP, TOP] that
+        // `partial_reduce32()` leaves largest; and TOP
+        for magnitude in [Q - 1, 4 * (Q - 1), 62_914_560, TOP] {
+            for signs in sign_patterns() {
+                let input: [i32; 256] = core::array::from_fn(|i| signs[i] * magnitude);
+                assert_eq!(inv_ntt(&[T(input)])[0].0, reference_inv_ntt(&input));
+            }
+        }
+        // Pseudo-random inputs across [−TOP, TOP] (xorshift64, fixed start)
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        for _ in 0..200 {
+            let input: [i32; 256] = core::array::from_fn(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                let offset = state % (2 * u64::from(TOP.unsigned_abs()) + 1);
+                i32::try_from(offset).expect("at most 2·TOP") - TOP
+            });
+            assert_eq!(inv_ntt(&[T(input)])[0].0, reference_inv_ntt(&input));
+        }
+    }
+
+    // The output bound in `ntt()`'s comment. The first part redoes its arithmetic: from 2^19, each
+    // layer adds one `mont_reduce()` result of a product with a zeta below q, and `to_mont()` needs
+    // the total below `partial_reduce64()`'s limit. That part cannot see a change to `ntt()`, so
+    // the second part runs `ntt()` on the largest inputs and holds its outputs to the bound.
+    #[test]
+    fn ntt_output_bound_fits_partial_reduce64() {
+        let (q, zeta_max) = (i64::from(Q), i64::from(Q - 1));
+        let mut bound = 1 << 19;
+        for _layer in 0..8 {
+            bound += (zeta_max * bound + (1 << 31) * q) >> 32; // see `mont_reduce()`
+        }
+        assert_eq!(bound, 34_284_016);
+        assert!(bound < 67_058_539);
+
+        for signs in sign_patterns() {
+            let input: [i32; 256] = core::array::from_fn(|i| signs[i] << 19);
+            assert!(ntt(&[R(input)])[0].0.iter().all(|&w_hat| i64::from(w_hat).abs() <= bound));
+        }
+    }
+
+    // The range argument in `inv_ntt()`'s comment, followed through a copy of its loops: from
+    // inputs of magnitude at most q − 1, every sum and difference fits in an i32, and every
+    // product given to `mont_reduce()` is one that function accepts. This checks the argument,
+    // not the code; `inv_ntt_matches_its_definition_on_unreduced_inputs()` checks the code.
+    #[test]
+    fn inv_ntt_magnitudes_stay_in_range() {
+        let (q, zeta_max) = (i64::from(Q), i64::from(Q - 1));
+        let mont_reduce_max = i64::from(i32::MAX) * q;
+        assert!(ZETA_TABLE_MONT.iter().all(|zeta| (0..Q).contains(zeta)));
+        let mut bound = [q - 1; 256]; // after `partial_reduce32()`
+        let mut len = 1;
+        while len < 256 {
+            let mut start = 0;
+            while start < 256 {
+                for j in start..(start + len) {
+                    let sum = bound[j] + bound[j + len]; // steps 13 and 14, whatever the signs
+                    assert!(sum <= i64::from(i32::MAX), "layer {len}: i32 overflow");
+                    assert!(zeta_max * sum <= mont_reduce_max, "layer {len}: step 15");
+                    bound[j] = sum;
+                    bound[j + len] = q - 1; // a `mont_reduce()` result
+                }
+                start += 2 * len;
+            }
+            len <<= 1;
+        }
+        assert_eq!(bound[0], 256 * (q - 1));
+        assert!(bound.iter().all(|&b| zeta_max * b <= mont_reduce_max), "step 23, as f < q");
+    }
 }
