@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.5.2 (unreleased)
+
+Security release. No API change, and results are unchanged.
+
+### Security
+- On some targets the compiler turned sign masks on secret coefficients, and the absolute values taken in bit packing, into branches: Cortex-M0, M0+ and M23, big-endian PowerPC, s390x, RISC-V, i586, and Cortex-M3 and M4 with rustc 1.85 or 1.90 at opt-level `s` or `z`. Signing was affected on all of them, and on some also private-key serialization, `get_public_key` and key generation; the advisory lists which. The masks are now hidden from the optimizer with `core::hint::black_box`, which is a hint and not a guarantee, and bit packing no longer takes an absolute value. On 32-bit PowerPC the comparison that sets each hint bit in signing was also a branch, and is hidden the same way. None of these branches remains on any of those targets at opt-level 3, `s` or `z`, with rustc 1.85 and 1.100, and with rustc 1.90 on the Cortex-M and 32-bit RISC-V targets. Thanks to @ThePatrickStar. (GHSA-p9j3-gfcv-m6fg)
+
 ## 0.5.1 (2026-12-13)
 
 Security release. No API change. Results are unchanged except on inputs that overflowed, and none is known.

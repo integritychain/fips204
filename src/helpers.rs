@@ -73,10 +73,20 @@ pub(crate) const fn partial_reduce32(a: i32) -> i32 {
 }
 
 
-pub(crate) const fn full_reduce32(a: i32) -> i32 {
+/// All ones if `x` is negative, else zero.
+// The outer `black_box` stops LLVM turning `mask & c` into a select, which some targets compile to
+// a branch on `x`. The inner one stops it replacing the shift with a compare where it can bound
+// `x`. `black_box` is a hint and not a guarantee; the CHANGELOG names the targets and compilers
+// whose compiled code was checked.
+#[inline]
+pub(crate) fn neg_mask(x: i32) -> i32 { core::hint::black_box(core::hint::black_box(x) >> 31) }
+
+
+// Not `const`: `neg_mask()` uses `black_box`, which is `const` only from Rust 1.86 (MSRV is 1.85).
+pub(crate) fn full_reduce32(a: i32) -> i32 {
     debug_assert!(a.abs() < 2_143_289_344, "full_reduce32 input");
     let x = partial_reduce32(a); // puts us within better than -Q to +Q
-    let res = x.wrapping_add((x >> 31) & Q); // add Q if negative
+    let res = x.wrapping_add(neg_mask(x) & Q); // add Q if negative
     debug_assert!(res < Q, "full_reduce32 output");
     res
 }
@@ -95,7 +105,7 @@ pub(crate) fn center_mod(m: i32) -> i32 {
     debug_assert!(m.abs() < 2_143_289_344, "center_mod input"); // for clarity; caught in full_reduce32
     let t = full_reduce32(m);
     let over2 = (Q / 2).wrapping_sub(t); // check if t is larger than Q/2
-    let res = t.wrapping_sub((over2 >> 31) & Q); // sub Q if over2 is negative
+    let res = t.wrapping_sub(neg_mask(over2) & Q); // sub Q if over2 is negative
     debug_assert_eq!(m.rem_euclid(Q), res.rem_euclid(Q), "center_mod output");
     res
 }
@@ -148,7 +158,8 @@ pub(crate) fn to_mont<const L: usize>(vec_a: &[T; L]) -> [T; L] {
 // Signing calls this on `z`, `r0` and `c·t0`. Of these only an accepted `z` appears in the
 // signature; `r0`, `c·t0` and a rejected `z` are secret. So the absolute value and the maximum
 // are taken with masks, not with `.abs()` and `.max()`, which can compile to a branch on a
-// coefficient: `.abs()` does, on the sign, when overflow checks are on.
+// coefficient: `.abs()` does, on the sign, when overflow checks are on. The masks come from
+// `neg_mask()`, because a plain `>> 31` was also seen to compile to a branch on some targets.
 pub(crate) fn infinity_norm<const ROW: usize>(w: &[R; ROW]) -> i32 {
     let mut max = 0i32;
     for row in w {
@@ -156,9 +167,9 @@ pub(crate) fn infinity_norm<const ROW: usize>(w: &[R; ROW]) -> i32 {
             // `centered` is within [−Q/2, Q/2], and `abs` and `max` are within [0, Q/2], so
             // neither subtraction can wrap
             let centered = center_mod(element);
-            let sign = centered >> 31; // all ones if negative
+            let sign = neg_mask(centered); // all ones if negative
             let abs = (centered ^ sign).wrapping_sub(sign);
-            let max_is_less = max.wrapping_sub(abs) >> 31; // all ones if max < abs
+            let max_is_less = neg_mask(max.wrapping_sub(abs)); // all ones if max < abs
             max ^= (max ^ abs) & max_is_less;
         }
     }

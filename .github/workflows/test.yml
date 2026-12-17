@@ -40,6 +40,42 @@ jobs:
       - run: cargo build --target ${{ matrix.target }} --release --no-default-features --features "ml-dsa-44 ml-dsa-65 ml-dsa-87"
 
 
+  # Sign masks on secret coefficients are hidden from the optimizer with `black_box`, and no test
+  # can see whether that still works (GHSA-p9j3-gfcv-m6fg). This job builds for two Arm targets
+  # with a pinned compiler and fails if the line table attributes a conditional branch to a
+  # sign-mask site, or if the source writes a mask without the helper. It catches a barrier removed
+  # or bypassed at an existing site; it is not a constant-time check of the crate.
+  ct_guard:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: thumbv6m-none-eabi   # Cortex-M0: no conditional execution
+            opt_level: "3"
+          - target: thumbv7em-none-eabi  # Cortex-M4: the branches appeared at opt-level s and z
+            opt_level: "z"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-10-01
+        with:
+          toolchain: 1.85.1  # MSRV, with the patch version fixed
+          targets: ${{ matrix.target }}
+          components: rust-src
+      - name: Build with assembly output and line tables
+        run: cargo build --target ${{ matrix.target }} --release --no-default-features --features "ml-dsa-44 ml-dsa-65 ml-dsa-87"
+        env:
+          RUSTFLAGS: "-Dwarnings --emit=asm"
+          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+          CARGO_PROFILE_RELEASE_LTO: "off"  # so that the assembly is the code as finally optimized
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: ${{ matrix.opt_level }}
+      - name: No conditional branch at a sign-mask site
+        run: |
+          python3 .github/scripts/ct_guard.py . \
+            target/${{ matrix.target }}/release/deps/fips204-*.s \
+            "$(rustc --print sysroot)/lib/rustlib/src/rust/library" 0
+
+
   cargo_audit:
     runs-on: ubuntu-latest
     permissions:

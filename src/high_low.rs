@@ -1,6 +1,6 @@
 // This file implements functionality from FIPS 204 section 7.4 High-Order and Low-Order Bits and Hints
 
-use crate::helpers::full_reduce32;
+use crate::helpers::{full_reduce32, neg_mask};
 use crate::types::{Zq, R};
 use crate::{D, Q};
 
@@ -84,7 +84,7 @@ pub(crate) fn decompose(gamma2: i32, r: Zq) -> (Zq, Zq) {
         // `xr1` is in [0, 44] and 44 becomes 0 (steps 3 and 4). The usual `xr1 ^= mask & xr1` was
         // seen to compile to a branch on `xr1` for x86_64 when overflow checks are on (rustc 1.85
         // and 1.100), so 44 (0x2c) is subtracted under the mask instead.
-        xr1 = xr1.wrapping_sub(0x2c & (43_i32.wrapping_sub(xr1) >> 31));
+        xr1 = xr1.wrapping_sub(0x2c & neg_mask(43_i32.wrapping_sub(xr1)));
     } else {
         // ml-dsa-65 and ml-dsa-87
         xr1 = rp.wrapping_add(127) >> 7;
@@ -93,7 +93,7 @@ pub(crate) fn decompose(gamma2: i32, r: Zq) -> (Zq, Zq) {
     }
 
     let xr0 = rp.wrapping_sub(xr1.wrapping_mul(2).wrapping_mul(gamma2));
-    let xr0 = xr0.wrapping_sub((((Q - 1) / 2).wrapping_sub(xr0) >> 31) & Q);
+    let xr0 = xr0.wrapping_sub(neg_mask(((Q - 1) / 2).wrapping_sub(xr0)) & Q);
 
     // Reconstruct/validate outputs
     debug_assert_eq!(r.rem_euclid(Q), (xr1 * 2 * gamma2 + xr0).rem_euclid(Q), "Alg 36: fails");
@@ -147,7 +147,9 @@ pub(crate) fn make_hint(gamma2: i32, z: Zq, r: Zq) -> bool {
     let v1 = high_bits(gamma2, r.wrapping_add(z));
 
     // 3: return [[r1 != v1]]
-    r1 != v1
+    // The plain comparison was seen to compile to a branch on its result for 32-bit PowerPC, so
+    // the difference goes through `black_box` first; see `neg_mask()`.
+    core::hint::black_box(r1 ^ v1) != 0
 }
 
 

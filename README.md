@@ -13,10 +13,10 @@ Python bindings.
 
 This crate implements the released FIPS 204 standard in pure Rust with minimal and mainstream dependencies, and without
 any unsafe code. All three security parameter sets are fully functional and tested. Key generation and signing are
-constant-time within each attempt: they do not branch on secret data, though rejection sampling makes the number of
-attempts vary. The crate does not require the standard library (it is `#![no_std]`), makes no heap allocations (no
-`alloc` needed), and exposes the `RNG`, so it suits the full range of applications from server down to bare metal. The
-API is stabilized, and the code is heavily biased towards safety and correctness.
+constant-time within each attempt, at the source level: they do not branch on secret data, though rejection sampling
+makes the number of attempts vary. The crate does not require the standard library (it is `#![no_std]`), makes no heap
+allocations (no `alloc` needed), and exposes the `RNG`, so it suits the full range of applications from server down to
+bare metal. The API is stabilized, and the code is heavily biased towards safety and correctness.
 
 See <https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.204.pdf> for a full description of the target functionality.
 
@@ -65,9 +65,13 @@ The Rust [Documentation][docs-link] lives under each **Module** corresponding to
   reaches with probability about 2^−256 but a malformed private key can reach every time.
   Expanding the matrix Â from the seed ρ varies too, but ρ is public, carried in the public key.
   Checked by source review and by the [`dudect`][dudect-readme] measurements. The claim is at
-  the source level: the compiler and CPU are trusted not to add secret-dependent timing, and the
-  caller's RNG is outside it. It does not cover builds with debug assertions, whose range checks
-  branch on the values they check. Verify uses only public data and makes no constant-time claim.
+  the source level: the compiler and CPU are trusted not to add secret-dependent timing (for
+  example through a multiply instruction or routine that is not constant-time), and the caller's
+  RNG is outside it. Sign masks are hidden from the optimizer with `black_box`, a hint and not a
+  guarantee; the compiled code has been checked for branches at these masks only on a limited
+  set of targets and compilers (see the CHANGELOG for 0.5.2). The claim does not cover builds
+  with debug assertions, whose range checks branch on the values they check. Verify uses only
+  public data and makes no constant-time claim.
 * FIPS 204 places specific requirements on randomness (section 3.6.1), hence the exposed `RNG`. RNG
   integration uses **`rand_core` 0.6**: custom generators implement `CryptoRngCore` (`CryptoRng` +
   `RngCore`), which this crate re-exports along with `RngError`. Key generation and signing call
