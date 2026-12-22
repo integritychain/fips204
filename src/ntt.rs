@@ -1,7 +1,7 @@
 // This file implements functionality from FIPS 204 section 7.5 `NTT` and `invNTT`
 
 use crate::helpers::{full_reduce32, mont_reduce, partial_reduce32, ZETA_TABLE_MONT};
-use crate::types::{R, T};
+use crate::types::{R, R0, T, T0};
 use crate::Q;
 
 
@@ -16,13 +16,26 @@ use crate::Q;
 /// so by the bound given there an input of magnitude at most `2^19` (the largest any caller
 /// passes: `z` and `y`) gives outputs of magnitude at most `34_284_016`.
 pub(crate) fn ntt<const KL: usize>(w: &[R; KL]) -> [T; KL] {
+    let mut w_hat = [T0; KL];
+    ntt_into(w, &mut w_hat);
+    w_hat
+}
+
+
+/// As `ntt()`, with the output written in place. Signing uses this for its secrets: an array that is
+/// returned, or built by `from_fn()`, can leave a copy on the stack that nothing wipes. It is not
+/// inlined, so that its registers spill into a small frame that `challenge_times()` overwrites.
+#[inline(never)]
+pub(crate) fn ntt_into<const KL: usize>(w: &[R; KL], w_hat: &mut [T; KL]) {
     // 1: for j from 0 to 255 do
     // 2: w_hat[j] ← w_j
     // 3: end for
-    let mut w_hat: [T; KL] = core::array::from_fn(|x| T(core::array::from_fn(|n| w[x].0[n])));
+    for (out, w_poly) in w_hat.iter_mut().zip(w) {
+        out.0 = w_poly.0;
+    }
 
     // for each element of w_hat
-    for w_poly in &mut w_hat {
+    for w_poly in w_hat {
         //
         // 4: m ← 0
         let mut m = 0;
@@ -75,8 +88,7 @@ pub(crate) fn ntt<const KL: usize>(w: &[R; KL]) -> [T; KL] {
         // end for each element of w_hat
     }
 
-    // 20: return ŵ
-    w_hat
+    // 20: return ŵ (written in place)
 }
 
 
@@ -93,6 +105,15 @@ pub(crate) fn ntt<const KL: usize>(w: &[R; KL]) -> [T; KL] {
 /// layers. From `(−q, q)`, no addition or subtraction exceeds `256·(q−1) = 2_145_386_496`, which
 /// fits in an `i32`.
 pub(crate) fn inv_ntt<const KL: usize>(w_hat: &[T; KL]) -> [R; KL] {
+    let mut w_out = [R0; KL];
+    inv_ntt_into(w_hat, &mut w_out);
+    w_out
+}
+
+
+/// As `inv_ntt()`, with the output written in place; see `ntt_into()`.
+#[inline(never)]
+pub(crate) fn inv_ntt_into<const KL: usize>(w_hat: &[T; KL], w_out: &mut [R; KL]) {
     //
     #[allow(clippy::cast_possible_truncation)]
     const F_MONT: i64 = 8_347_681_i128.wrapping_mul(1 << 32).rem_euclid(Q as i128) as i64;
@@ -102,11 +123,14 @@ pub(crate) fn inv_ntt<const KL: usize>(w_hat: &[T; KL]) -> [R; KL] {
     // 1: for j from 0 to 255 do
     // 2: w_j ← w_hat[j]    ▷ reduced into (−q, q), which leaves it congruent modulo q
     // 3: end for
-    let mut w_out: [R; KL] =
-        core::array::from_fn(|x| R(core::array::from_fn(|n| partial_reduce32(w_hat[x].0[n]))));
+    for (out, w_poly) in w_out.iter_mut().zip(w_hat) {
+        for (o, &e) in out.0.iter_mut().zip(&w_poly.0) {
+            *o = partial_reduce32(e);
+        }
+    }
 
     // for each element of w_hat
-    for w_poly in &mut w_out {
+    for w_poly in w_out {
         //
         // 4: m ← 256
         let mut m = 256;
@@ -169,8 +193,7 @@ pub(crate) fn inv_ntt<const KL: usize>(w_hat: &[T; KL]) -> [R; KL] {
         // 24: end for
     }
 
-    // 25: return w
-    w_out
+    // 25: return w (written in place)
 }
 
 

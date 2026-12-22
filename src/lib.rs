@@ -1,5 +1,6 @@
 #![no_std]
-#![deny(clippy::pedantic, missing_docs, unsafe_code)]
+#![forbid(unsafe_code)]
+#![deny(clippy::pedantic, missing_docs)]
 // Almost all of the 'allow' category...
 #![deny(absolute_paths_not_starting_with_crate, dead_code)]
 #![deny(elided_lifetimes_in_paths, explicit_outlives_requirements, keyword_idents)]
@@ -205,7 +206,7 @@ macro_rules! functionality {
         /// Generates a public-private key pair specific to this security parameter set.
         ///
         /// This function utilizes the **default OS** random number generator. Within one attempt,
-        /// key generation avoids branches on secret data. Sampling `s_1` and `s_2` in FIPS 204
+        /// key generation avoids source-level branches on secret data. Sampling `s_1` and `s_2` in FIPS 204
         /// `ExpandS` (Algorithm 33) may repeat. The OS random number generator and `rho` (stored
         /// in the public key) are not treated as secret.
         ///
@@ -238,7 +239,7 @@ macro_rules! functionality {
         /// Generates a public and private key pair specific to this security parameter set.
         ///
         /// This function utilizes the **provided** random number generator. Within one attempt,
-        /// key generation avoids branches on secret data. Sampling `s_1` and `s_2` in FIPS 204
+        /// key generation avoids source-level branches on secret data. Sampling `s_1` and `s_2` in FIPS 204
         /// `ExpandS` (Algorithm 33) may repeat. The provided random number generator and `rho`
         /// (stored in the public key) are not treated as secret.
         ///
@@ -389,7 +390,6 @@ macro_rules! functionality {
 
 
             // Documented in traits.rs
-            #[allow(clippy::cast_lossless)]
             fn get_public_key(&self) -> Self::PublicKey {
                 ml_dsa::private_to_public_key(&self)
             }
@@ -717,8 +717,10 @@ macro_rules! functionality {
                 if pk_bytes.len() == 2592 { assert_eq!(pk_bytes[0], 16) }
 
                 #[cfg(feature = "dudect")]
-                #[allow(deprecated)] {
-                assert!(dudect_keygen_sign_with_rng(&mut rng, &[0]).is_ok())
+                #[allow(deprecated)]
+                // z is out of range in about 1 call in 50, and no debug assertion may fire for it
+                for _ in 0..200 {
+                    assert!(dudect_keygen_sign_with_rng(&mut rng, &[0]).is_ok());
                 }
             }
         }

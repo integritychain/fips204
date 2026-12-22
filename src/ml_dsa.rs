@@ -5,12 +5,12 @@ use crate::hashing::{
     expand_a, expand_mask, expand_s, h256_xof, sample_in_ball, scrub_hash_stack, shake256_wiped,
 };
 use crate::helpers::{
-    add_vector_ntt, center_mod, full_reduce32, infinity_norm, mat_vec_mul, mont_reduce,
-    partial_reduce32, to_mont,
+    add_vector_ntt, center_mod, full_reduce32, infinity_norm, mat_vec_mul, mat_vec_mul_into,
+    mont_reduce, partial_reduce32, to_mont, to_mont_into,
 };
 use crate::high_low::{high_bits, low_bits, make_hint, power2round, use_hint};
-use crate::ntt::{inv_ntt, ntt};
-use crate::types::{PrivateKey, PublicKey, R, T};
+use crate::ntt::{inv_ntt, inv_ntt_into, ntt, ntt_into};
+use crate::types::{PrivateKey, PublicKey, R, R0, T, T0};
 use crate::{D, Q};
 use rand_core::CryptoRngCore;
 use sha3::digest::XofReader;
@@ -175,12 +175,7 @@ pub(crate) fn mu(tr_and_mp: &[&[u8]]) -> [u8; 64] {
 // so that pure, pre-hash, internal and external-µ signing all share this function.
 // Further, a deserialized private key struct has a variety of pre-computed
 // elements ready-to-go.
-#[allow(
-    clippy::similar_names,
-    clippy::many_single_char_names,
-    clippy::too_many_arguments,
-    clippy::too_many_lines
-)]
+#[allow(clippy::similar_names, clippy::many_single_char_names, clippy::too_many_arguments)]
 pub(crate) fn sign_internal<
     const CTEST: bool,
     const K: usize,
@@ -224,7 +219,7 @@ pub(crate) fn sign_internal<
     let mut kappa_ctr = 0u16;
 
     // 9: (z, h) ← ⊥    ▷ we will handle ⊥ inline with 'continue'
-    let mut z: [R; L];
+    let mut z = [R0; L];
     let mut h: [R; K];
     let mut c_tilde = [0u8; LAMBDA_DIV4];
     let mut attempts = 0u16;
@@ -239,16 +234,25 @@ pub(crate) fn sign_internal<
         }
         attempts += 1;
 
+        // From here to step 26, secret arrays are written where they stay, not returned or moved:
+        // each is then wiped when it is dropped, and an optimized build leaves no copy of it on the
+        // stack. See `ntt_into()`.
         //
         // 11: y ← ExpandMask(ρ′', κ)
-        let y: [R; L] = expand_mask(gamma1, &rho_prime, kappa_ctr);
+        let mut y = [R0; L];
+        expand_mask(gamma1, &rho_prime, kappa_ctr, &mut y);
 
         // 12: w ← NTT−1(cap_a_hat ◦ NTT(y))
-        let w: [R; K] = {
-            let y_hat: [T; L] = ntt(&y);
-            let ay_hat: [T; K] = mat_vec_mul(&cap_a_hat, &y_hat);
-            inv_ntt(&ay_hat)
-        };
+        let mut w = [R0; K];
+        {
+            let mut y_hat = [T0; L];
+            ntt_into(&y, &mut y_hat);
+            let mut y_hat_mont = [T0; L];
+            to_mont_into(&y_hat, &mut y_hat_mont);
+            let mut ay_hat = [T0; K];
+            mat_vec_mul_into(&cap_a_hat, &y_hat_mont, &mut ay_hat);
+            inv_ntt_into(&ay_hat, &mut w);
+        }
 
         // 13: w_1 ← HighBits(w)    ▷ Signer’s commitment
         let w_1: [R; K] =
@@ -269,24 +273,12 @@ pub(crate) fn sign_internal<
         let c_hat: &T = &ntt(&[c])[0];
 
         // 18: ⟨⟨c_s_1⟩⟩ ← NTT−1(c_hat ◦ s_1_hat)
-        let c_s_1: [R; L] = {
-            let cs1_hat: [T; L] = core::array::from_fn(|l| {
-                T(core::array::from_fn(|n| {
-                    mont_reduce(i64::from(c_hat.0[n]) * i64::from(s_1_hat_mont[l].0[n]))
-                }))
-            });
-            inv_ntt(&cs1_hat)
-        };
+        let mut c_s_1 = [R0; L];
+        challenge_times(c_hat, s_1_hat_mont, &mut c_s_1);
 
         // 19: ⟨⟨c_s_2⟩⟩ ← NTT−1(c_hat ◦ s_2_hat)
-        let c_s_2: [R; K] = {
-            let cs2_hat: [T; K] = core::array::from_fn(|k| {
-                T(core::array::from_fn(|n| {
-                    mont_reduce(i64::from(c_hat.0[n]) * i64::from(s_2_hat_mont[k].0[n]))
-                }))
-            });
-            inv_ntt(&cs2_hat)
-        };
+        let mut c_s_2 = [R0; K];
+        challenge_times(c_hat, s_2_hat_mont, &mut c_s_2);
 
         // Steps 20, 21 and 26 add and subtract secret coefficients: `y` is within ±γ1 and the
         // `inv_ntt()` results are in [0, q), so nothing nears the limits of an i32. The arithmetic
@@ -294,18 +286,19 @@ pub(crate) fn sign_internal<
         // no overflow-check branch on these values.
         //
         // 20: z ← y + ⟨⟨c_s_1⟩⟩    ▷ Signer’s response
-        z = core::array::from_fn(|l| {
-            R(core::array::from_fn(|n| {
-                partial_reduce32(y[l].0[n].wrapping_add(c_s_1[l].0[n]))
-            }))
-        });
+        for l in 0..L {
+            for (n, z) in z[l].0.iter_mut().enumerate() {
+                *z = partial_reduce32(y[l].0[n].wrapping_add(c_s_1[l].0[n]));
+            }
+        }
 
         // 21: r0 ← LowBits(w − ⟨⟨c_s_2⟩⟩)
-        let r0: [R; K] = core::array::from_fn(|k| {
-            R(core::array::from_fn(|n| {
-                low_bits(gamma2, partial_reduce32(w[k].0[n].wrapping_sub(c_s_2[k].0[n])))
-            }))
-        });
+        let mut r0 = [R0; K];
+        for k in 0..K {
+            for (n, r0) in r0[k].0.iter_mut().enumerate() {
+                *r0 = low_bits(gamma2, partial_reduce32(w[k].0[n].wrapping_sub(c_s_2[k].0[n])));
+            }
+        }
 
         // There is effectively no step 22 due to formatting oddity in spec
 
@@ -321,25 +314,19 @@ pub(crate) fn sign_internal<
         }
 
         // 25: ⟨⟨c_t_0⟩⟩ ← NTT−1(c_hat ◦ t_hat_0)
-        let c_t_0: [R; K] = {
-            let ct0_hat: [T; K] = core::array::from_fn(|k| {
-                T(core::array::from_fn(|n| {
-                    mont_reduce(i64::from(c_hat.0[n]) * i64::from(t_0_hat_mont[k].0[n]))
-                }))
-            });
-            inv_ntt(&ct0_hat)
-        };
+        let mut c_t_0 = [R0; K];
+        challenge_times(c_hat, t_0_hat_mont, &mut c_t_0);
 
         // 26: h ← MakeHint(−⟨⟨c_t_0⟩⟩, w − ⟨⟨c_s_2⟩⟩ + ⟨⟨c_t_0⟩⟩)    ▷ Signer’s hint
         h = core::array::from_fn(|k| {
             R(core::array::from_fn(|n| {
-                i32::from(make_hint(
+                make_hint(
                     gamma2,
                     Q.wrapping_sub(c_t_0[k].0[n]), // no reduce
                     partial_reduce32(
                         w[k].0[n].wrapping_sub(c_s_2[k].0[n]).wrapping_add(c_t_0[k].0[n]),
                     ),
-                ))
+                )
             }))
         });
 
@@ -377,6 +364,28 @@ pub(crate) fn sign_internal<
 }
 
 
+/// ⟨⟨c·s⟩⟩ ← NTT−1(ĉ ◦ ŝ), for steps 18, 19 and 25 of signing, with `s_hat_mont` in Montgomery form.
+/// The product with `s_1` or `s_2` gives that vector away, so it is written in place, and the scrub
+/// wipes what registers spilled; see `ntt_into()`.
+fn challenge_times<const N: usize>(c_hat: &T, s_hat_mont: &[T; N], out: &mut [R; N]) {
+    let mut product = [T0; N];
+    challenge_product_into(c_hat, s_hat_mont, &mut product);
+    inv_ntt_into(&product, out);
+    scrub_hash_stack();
+}
+
+
+/// ĉ ◦ ŝ, for `challenge_times()`
+#[inline(never)]
+fn challenge_product_into<const N: usize>(c_hat: &T, s_hat_mont: &[T; N], product: &mut [T; N]) {
+    for (p, s) in product.iter_mut().zip(s_hat_mont) {
+        for (n, e) in p.0.iter_mut().enumerate() {
+            *e = mont_reduce(i64::from(c_hat.0[n]) * i64::from(s.0[n]));
+        }
+    }
+}
+
+
 /// # Algorithm 8: ML-DSA.Verify_internal(𝑝𝑘, 𝑀′, 𝜎) on page 27.
 /// Internal function to verify a signature 𝜎 for a formatted message 𝑀′.
 ///
@@ -388,7 +397,7 @@ pub(crate) fn sign_internal<
 // so that pure, pre-hash, internal and external-µ verification all share this function.
 // Further, a deserialized public key struct has a variety of pre-computed
 // elements ready-to-go.
-#[allow(clippy::too_many_arguments, clippy::similar_names, clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn verify_internal<
     const CTEST: bool,
     const K: usize,
@@ -406,15 +415,14 @@ pub(crate) fn verify_internal<
     let PublicKey { rho, tr: _, t1_d2_hat_mont } = epk;
 
     // 2: (c_tilde, z, h) ← sigDecode(σ)    ▷ Signer’s commitment hash c_tilde, response z and hint h
-    let Ok((c_tilde, z, h)): Result<([u8; LAMBDA_DIV4], [R; L], Option<[R; K]>), &'static str> =
+    let Ok((c_tilde, z, h)): Result<([u8; LAMBDA_DIV4], [R; L], [R; K]), &'static str> =
         sig_decode(gamma1, omega, sig)
     else {
         return false;
     };
 
-    // 3: if h = ⊥ then return false     ▷ Hint was not properly encoded
+    // 3: if h = ⊥ then return false     ▷ `sig_decode()` has returned an error for such a hint
     // 4: end if
-    let Some(h) = h else { return false };
 
     debug_assert!(infinity_norm(&z) <= gamma1, "Alg 8: i_norm out of range"); // Fuzz target
 
@@ -502,7 +510,7 @@ pub(crate) fn expand_private<const K: usize, const L: usize, const SK_LEN: usize
 /// This is only used in the `try_from_bytes()` deserialization functionality.
 ///
 /// # Errors
-/// Returns an error on malformed public key.
+/// Never returns an error; it passes on the `Result` of `pk_decode()`.
 pub(crate) fn expand_public<const K: usize, const L: usize, const PK_LEN: usize>(
     pk: &[u8; PK_LEN],
 ) -> Result<PublicKey<K, L>, &'static str> {
@@ -564,7 +572,8 @@ pub(crate) fn private_to_public_key<const K: usize, const L: usize>(
 
     // 6: (t_1, t_0) ← Power2Round(t, d)    ▷ Compress t
     let (t_1, pk_t_0): ([R; K], [R; K]) = power2round(&t);
-    debug_assert_eq!(sk_t_0, pk_t_0); // fuzz target
+    // Not `debug_assert_eq!`, which would print t0
+    debug_assert!(sk_t_0 == pk_t_0, "private_to_public_key: t0 does not match"); // fuzz target
 
     // 7: pk ← pkEncode(ρ, t_1)
     // 9: 𝐰Approx ← NTT (𝐀 ∘ NTT(𝐳) − NTT(𝑐) ∘ NTT(𝐭1 ⋅ 2𝑑 ))    ▷ 𝐰Approx = 𝐀𝐳 − 𝑐𝐭1 ⋅ 2𝑑

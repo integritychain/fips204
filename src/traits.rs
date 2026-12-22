@@ -17,7 +17,7 @@ pub trait KeyGen {
 
     /// Generates a public and private key pair specific to this security parameter set.
     /// This function utilizes the **OS default** random number generator. Within one attempt,
-    /// key generation avoids branches on secret data. Sampling `s_1` and `s_2` in FIPS 204
+    /// key generation avoids source-level branches on secret data. Sampling `s_1` and `s_2` in FIPS 204
     /// `ExpandS` (Algorithm 33) may repeat. The OS random number generator and `rho` (stored
     /// in the public key) are not treated as secret.
     ///
@@ -48,7 +48,7 @@ pub trait KeyGen {
 
     /// Generates a public and private key pair specific to this security parameter set.
     /// This function utilizes the **provided** random number generator. Within one attempt,
-    /// key generation avoids branches on secret data. Sampling `s_1` and `s_2` in FIPS 204
+    /// key generation avoids source-level branches on secret data. Sampling `s_1` and `s_2` in FIPS 204
     /// `ExpandS` (Algorithm 33) may repeat. The provided random number generator and `rho`
     /// (stored in the public key) are not treated as secret.
     ///
@@ -80,7 +80,7 @@ pub trait KeyGen {
 
     /// Generates a public and private key pair specific to this security parameter set
     /// based on a provided seed. <br>
-    /// Within one attempt, key generation avoids branches on secret data. Sampling `s_1` and
+    /// Within one attempt, key generation avoids source-level branches on secret data. Sampling `s_1` and
     /// `s_2` in FIPS 204 `ExpandS` (Algorithm 33) may repeat. `rho`, stored in the public key,
     /// is not treated as secret.
     ///
@@ -122,7 +122,7 @@ pub trait Signer {
 
     /// Attempt to sign the given message, returning a digital signature on success, or an error if
     /// something went wrong. This function utilizes the **OS default** random number generator.
-    /// Within one attempt, signing avoids branches on secret data. The rejection loop in
+    /// Within one attempt, signing avoids source-level branches on secret data. The rejection loop in
     /// FIPS 204 Algorithm 7, `ML-DSA.Sign_internal`, may repeat, so the number of attempts is
     /// not constant. The OS random number generator and `rho` (stored in the public key) are
     /// not treated as secret.
@@ -158,7 +158,7 @@ pub trait Signer {
 
     /// Attempt to sign the given message, returning a digital signature on success, or an error if
     /// something went wrong. This function utilizes the **provided** random number generator.
-    /// Within one attempt, signing avoids branches on secret data. The rejection loop in
+    /// Within one attempt, signing avoids source-level branches on secret data. The rejection loop in
     /// FIPS 204 Algorithm 7, `ML-DSA.Sign_internal`, may repeat, so the number of attempts is
     /// not constant. The provided random number generator and `rho` (stored in the public key)
     /// are not treated as secret.
@@ -195,7 +195,7 @@ pub trait Signer {
 
     /// Attempt to sign the given message, returning a digital signature on success, or an error if
     /// something went wrong. This function utilizes the **provided seed to support (less common)
-    /// deterministic signatures**. Within one attempt, signing avoids branches on secret data.
+    /// deterministic signatures**. Within one attempt, signing avoids source-level branches on secret data.
     /// The rejection loop in FIPS 204 Algorithm 7, `ML-DSA.Sign_internal`, may repeat, so the
     /// number of attempts is not constant. `rho`, stored in the public key, is not treated as secret.
     ///
@@ -235,7 +235,7 @@ pub trait Signer {
     /// error if something went wrong. `hash` is `PH(M)` and `hash_oid` is the DER encoding of that
     /// pre-hash, including the tag and length. [`crate::pre_hash`] provides the NIST CSOR encodings,
     /// and for those `hash` must be the whole digest. This function does not hash `hash` again. It utilizes the **default OS** random number
-    /// generator. Within one attempt, signing avoids branches on secret data. The rejection loop
+    /// generator. Within one attempt, signing avoids source-level branches on secret data. The rejection loop
     /// in FIPS 204 Algorithm 7, `ML-DSA.Sign_internal`, may repeat, so the number of attempts is
     /// not constant. The OS random number generator and `rho` (stored in the public key) are
     /// not treated as secret.
@@ -279,7 +279,7 @@ pub trait Signer {
     /// error if something went wrong. `hash` is `PH(M)` and `hash_oid` is the DER encoding of that
     /// pre-hash, including the tag and length. [`crate::pre_hash`] provides the NIST CSOR encodings,
     /// and for those `hash` must be the whole digest. This function does not hash `hash` again. It utilizes the **provided** random number
-    /// generator. Within one attempt, signing avoids branches on secret data. The rejection loop
+    /// generator. Within one attempt, signing avoids source-level branches on secret data. The rejection loop
     /// in FIPS 204 Algorithm 7, `ML-DSA.Sign_internal`, may repeat, so the number of attempts is
     /// not constant. The provided random number generator and `rho` (stored in the public key)
     /// are not treated as secret.
@@ -322,8 +322,8 @@ pub trait Signer {
     /// error if something went wrong. `hash` is `PH(M)` and `hash_oid` is the DER encoding of that
     /// pre-hash, including the tag and length. [`crate::pre_hash`] provides the NIST CSOR encodings,
     /// and for those `hash` must be the whole digest. This function does not hash `hash` again. It utilizes the **provided seed to support (less
-    /// common) deterministic signatures**. Within one attempt, signing avoids branches on secret
-    /// data. The rejection loop in FIPS 204 Algorithm 7, `ML-DSA.Sign_internal`, may repeat, so
+    /// common) deterministic signatures**. Within one attempt, signing avoids source-level branches
+    /// on secret data. The rejection loop in FIPS 204 Algorithm 7, `ML-DSA.Sign_internal`, may repeat, so
     /// the number of attempts is not constant. `rho`, stored in the public key, is not treated
     /// as secret.
     ///

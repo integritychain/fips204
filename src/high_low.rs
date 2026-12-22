@@ -58,7 +58,7 @@ pub(crate) fn power2round<const K: usize>(r: &[R; K]) -> ([R; K], [R; K]) {
 /// `         95232   8285185   -95231    44    -95232      0` <br>
 /// `        261888   8118529  -261887    16   -261888      0` <br>
 /// For each `gamma2` and the specific `r mod q` value, `r0'` is `rp mod± 2*gamma2`, and
-/// `r1'` is `rp - 2*gamma2*r0`. Values `(r0,r1)` are the value that just be returned in
+/// `r1'` is `(rp - r0') / (2*gamma2)`. Values `(r0,r1)` are the values that must be returned in
 /// that case.
 ///
 /// **Input**: `r ∈ Z_q` <br>
@@ -136,8 +136,8 @@ pub(crate) fn low_bits(gamma2: i32, r: Zq) -> Zq {
 /// Compute hint bit indicating whether adding `z` to `r` alters the high bits of `r`.
 ///
 /// Input: `z`, `r` ∈ `Z_q` <br>
-/// Output: Boolean
-pub(crate) fn make_hint(gamma2: i32, z: Zq, r: Zq) -> bool {
+/// Output: the hint bit, 1 or 0
+pub(crate) fn make_hint(gamma2: i32, z: Zq, r: Zq) -> i32 {
     //
     // 1: r1 ← HighBits(r)
     let r1 = high_bits(gamma2, r);
@@ -147,9 +147,9 @@ pub(crate) fn make_hint(gamma2: i32, z: Zq, r: Zq) -> bool {
     let v1 = high_bits(gamma2, r.wrapping_add(z));
 
     // 3: return [[r1 != v1]]
-    // The plain comparison was seen to compile to a branch on its result for 32-bit PowerPC, so
-    // the difference goes through `black_box` first; see `neg_mask()`.
-    core::hint::black_box(r1 ^ v1) != 0
+    // A comparison was seen to compile to a branch for PowerPC, so the bit is computed: `r1 ^ v1` is
+    // not negative, so its negation is negative exactly when they differ; see `neg_mask()`.
+    neg_mask((r1 ^ v1).wrapping_neg()) & 1
 }
 
 
@@ -298,6 +298,7 @@ mod tests {
                     for z in -2..=2 {
                         let expected =
                             spec_decompose(gamma2, r).0 != spec_decompose(gamma2, r + z).0;
+                        let expected = i32::from(expected);
                         assert_eq!(make_hint(gamma2, z, r), expected, "MakeHint({z}, {r})");
                         assert_eq!(make_hint(gamma2, Q + z, r), expected, "MakeHint(q + {z}, {r})");
                     }

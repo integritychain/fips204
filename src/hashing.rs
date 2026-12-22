@@ -1,6 +1,6 @@
 // This file implements functionality from FIPS 204 section 7.3 Pseudorandom Sampling
 
-use crate::conversion::{bit_unpack, coeff_from_half_byte, coeff_from_three_bytes};
+use crate::conversion::{bit_unpack_into, coeff_from_half_byte, coeff_from_three_bytes};
 use crate::helpers::{bit_length, is_in_range};
 use crate::types::{R, R0, T, T0};
 use sha3::digest::core_api::{Buffer, ExtendableOutputCore, UpdateCore, XofReaderCore};
@@ -43,15 +43,16 @@ pub(crate) fn shake256_wiped(inputs: &[&[u8]], out: &mut [u8]) {
 }
 
 
-/// Overwrites the stack area that `shake256_wiped()` just used. sha3 0.10 returns each squeezed
-/// block by value and permutes on stack copies of the state, so its own frames can still hold
-/// secret-derived bytes that no wipe in this crate can reach (FIPS 204 §3.6.3). It is called from
-/// the same frame as the hash function, so this frame overlays the hash's.
+/// Overwrites the stack area that `shake256_wiped()` or `rej_bounded_poly()` just used. sha3 0.10
+/// returns each squeezed block by value and permutes on stack copies of the state, so its own frames
+/// can still hold secret-derived bytes that no wipe in this crate can reach (FIPS 204 §3.6.3). It is
+/// called from the same frame as the hash function, so this frame overlays the hash's. Signing also
+/// uses it for the registers that its arithmetic spilled; see `challenge_times()`.
 #[inline(never)]
 pub(crate) fn scrub_hash_stack() {
-    // 2 KiB, wiped a word at a time, as in `fips203`. It covers the hash frames of an optimized
-    // build, but not those of an unoptimized one.
-    let mut area = [0u64; 256];
+    // 3.5 KiB, wiped a word at a time. It covers the hash frames of an optimized build (at most
+    // 3.2 KiB, in `rej_bounded_poly()`), but not those of an unoptimized one.
+    let mut area = [0u64; 448];
     area.zeroize();
     let _ = core::hint::black_box(&area);
 }
@@ -73,12 +74,11 @@ pub(crate) fn g128_xof(v: &[&[u8]]) -> impl XofReader {
 /// Samples a polynomial `c ∈ Rq` with coefficients from `{−1, 0, 1}` and Hamming
 /// weight `τ<=64`.
 ///
-/// This function is used during signing, but only operates on a portion of the
-/// non-secret output `c_tilde` element within the signature, so need not be constant-
-/// time in normal operation. To support constant-time `dudect` measurements through
-/// the `dudect_keygen_sign_with_rng()` function exposed when the `dudect` feature is
-/// enabled, the CTEST value would be set to `true` to effectively bypass some of the
-/// loop decisions.
+/// This function is used during signing, but only operates on the commitment hash `c_tilde`,
+/// so need not be constant-time in normal operation: it is published, or, for a rejected attempt,
+/// not used again. To support constant-time `dudect` measurements through the
+/// `dudect_keygen_sign_with_rng()` function exposed when the `dudect` feature is enabled, the
+/// CTEST value would be set to `true` to effectively bypass some of the loop decisions.
 ///
 /// **Input**: A seed `ρ ∈ B^{λ/4}` <br>
 /// **Output**: A polynomial `c` in `Rq`.
@@ -345,8 +345,7 @@ pub(crate) fn expand_s<const CTEST: bool, const K: usize, const L: usize>(
 ///
 /// **Input**: A bit string `ρ ∈ B^{64}` and a non-negative integer `µ`. <br>
 /// **Output**: Vector `y ∈ R^ℓ`.
-pub(crate) fn expand_mask<const L: usize>(gamma1: i32, rho: &[u8; 64], mu: u16) -> [R; L] {
-    let mut y = [R0; L];
+pub(crate) fn expand_mask<const L: usize>(gamma1: i32, rho: &[u8; 64], mu: u16, y: &mut [R; L]) {
     let mut v = Zeroizing::new([0u8; 32 * 20]); // leaving a few bytes on the table
 
     // 1: c ← 1 + bitlen (γ_1 − 1)    ▷ γ_1 is always a power of 2
@@ -364,8 +363,7 @@ pub(crate) fn expand_mask<const L: usize>(gamma1: i32, rho: &[u8; 64], mu: u16) 
         scrub_hash_stack();
 
         // 5: y[r] ← BitUnpack(v, γ_1 − 1, γ_1)
-        y[r as usize] =
-            bit_unpack(&v[0..32 * c], gamma1 - 1, gamma1).expect("Alg 34: try_from2 fail");
+        bit_unpack_into(&v[0..32 * c], gamma1 - 1, gamma1, &mut y[r as usize]);
 
         // 6: end for
     }
@@ -375,6 +373,5 @@ pub(crate) fn expand_mask<const L: usize>(gamma1: i32, rho: &[u8; 64], mu: u16) 
         "Alg 34: s coeff out of range"
     );
 
-    // 7: return y
-    y
+    // 7: return y (written in place; see `ntt_into()`)
 }

@@ -1,6 +1,6 @@
 // This file implements functionality from FIPS 204 section 7.1 Conversion Between Data Types
 
-use crate::helpers::{bit_length, ensure, is_in_range};
+use crate::helpers::{bit_length, is_in_range};
 use crate::types::{R, R0};
 use crate::Q;
 
@@ -64,9 +64,8 @@ pub(crate) fn coeff_from_three_bytes<const CTEST: bool>(b: [u8; 3]) -> Result<i3
 /// # Algorithm 15: `CoeffFromHalfByte(b)` on page 30.
 /// Generates an element of `{−η, −η + 1, ... , η} ∪ {⊥}` for n ∈ {2, 4}.
 ///
-/// This function is used during keygen, but only operates on the hash-derived
-/// `rho_prime` value that is rejection-sampled/expanded into the internal `s_1` and
-/// `s_2`, so need not be constant-time in normal operation. To support constant-time
+/// This function is used during keygen to sample the secret `s_1` and `s_2`, so its timing may
+/// show only whether `b` is rejected, and not the value of a coefficient. To support constant-time
 /// `dudect` measurements through the `dudect_keygen_sign_with_rng()` function exposed
 /// when the `dudect` feature is enabled, the CTEST value would be set to `true` to
 /// effectively bypass the rejection.
@@ -151,7 +150,7 @@ pub(crate) fn simple_bit_pack(w: &R, b: i32, bytes_out: &mut [u8]) {
 pub(crate) fn bit_pack(w: &R, a: i32, b: i32, bytes_out: &mut [u8]) {
     debug_assert!((0..(1024 * 1024)).contains(&a), "Alg 17: a out of range");
     debug_assert!((1..(1024 * 1024)).contains(&b), "Alg 17: b out of range");
-    debug_assert!(is_in_range(w, a, b), "Alg 17: w out of range");
+    debug_assert!(cfg!(feature = "dudect") || is_in_range(w, a, b), "Alg 17: w out of range");
     debug_assert_eq!(w.0.len() * bit_length(a + b), bytes_out.len() * 8, "Alg 17: bad output size");
 
     // Original pseudocode
@@ -202,7 +201,7 @@ pub(crate) fn bit_pack(w: &R, a: i32, b: i32, bytes_out: &mut [u8]) {
 ///             When `b + 1` is a power of 2, the coefficients are in `[0, b]`.
 ///
 /// # Errors
-/// Returns an error on `w` out of range.
+/// Never returns an error; see `bit_unpack()`.
 pub(crate) fn simple_bit_unpack(v: &[u8], b: i32) -> Result<R, &'static str> {
     debug_assert!((1..(1024 * 1024)).contains(&b), "Alg 18: b out of range");
     debug_assert_eq!(v.len(), 32 * bit_length(b), "Alg 18: bad output size");
@@ -215,7 +214,6 @@ pub(crate) fn simple_bit_unpack(v: &[u8], b: i32) -> Result<R, &'static str> {
     // 6: return 𝑤
 
     // Delegated to `bit_unpack()` with lower range set to zero (identical functionality)
-    // Note that `w_out` is correctly range checked (via ensure!) in `bit_unpack()`
     let w_out = bit_unpack(v, 0, b).map_err(|_| "Alg 18: w out of range")?;
     Ok(w_out)
 }
@@ -231,8 +229,18 @@ pub(crate) fn simple_bit_unpack(v: &[u8], b: i32) -> Result<R, &'static str> {
 ///             When `a + b + 1` is a power of 2, the coefficients are in `[−a, b]`.
 ///
 /// # Errors
-/// Returns an error on `w` out of range.
+/// Never returns an error.
+#[allow(clippy::unnecessary_wraps)] // the callers take a `Result`
 pub(crate) fn bit_unpack(v: &[u8], a: i32, b: i32) -> Result<R, &'static str> {
+    let mut w_out = R0;
+    bit_unpack_into(v, a, b, &mut w_out);
+    Ok(w_out)
+}
+
+
+/// As `bit_unpack()`, with the output written in place; see `ntt_into()`.
+#[inline(never)]
+pub(crate) fn bit_unpack_into(v: &[u8], a: i32, b: i32, w_out: &mut R) {
     debug_assert!((0..(1024 * 1024)).contains(&a), "Alg 19: a out of range");
     debug_assert!((1..(1024 * 1024)).contains(&b), "Alg 19: b out of range");
     debug_assert_eq!(v.len(), 32 * bit_length(a + b), "Alg 19: bad output size");
@@ -246,7 +254,6 @@ pub(crate) fn bit_unpack(v: &[u8], a: i32, b: i32) -> Result<R, &'static str> {
     // 6: return 𝑤
 
     let bitlen = bit_length(a + b).try_into().expect("Alg 19: try_into fail");
-    let mut w_out = R([0i32; 256]);
     let mut temp = 0i32;
     let mut r_index = 0;
     let mut bit_index = 0;
@@ -264,9 +271,10 @@ pub(crate) fn bit_unpack(v: &[u8], a: i32, b: i32) -> Result<R, &'static str> {
         }
     }
 
+    // Any input is in range for the `a` and `b` of this crate, so this is only asserted: it branches
+    // on `w`, which can be secret
     let bot = i32::abs(b - (1 << bitlen) + 1); // b − 2^c + 1 (as abs)
-    ensure!(is_in_range(&w_out, bot, b), "Alg 19: w out of range");
-    Ok(w_out)
+    debug_assert!(is_in_range(w_out, bot, b), "Alg 19: w out of range");
 }
 
 
@@ -627,7 +635,7 @@ mod tests {
         bit_pack(&w, 0, 0, &mut bytes); // b must be positive
     }
 
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, not(feature = "dudect")))]
     #[test]
     #[should_panic(expected = "Alg 17: w out of range")]
     fn test_bit_pack_w_range() {

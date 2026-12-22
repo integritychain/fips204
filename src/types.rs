@@ -14,8 +14,6 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 /// FIPS 204 §5.4 asks for a digest of at least 2λ bits to keep the parameter set's strength:
 /// 256 bits for ML-DSA-44, 384 for ML-DSA-65 and 512 for ML-DSA-87.
 pub mod pre_hash {
-    #![allow(dead_code)]
-
     /// DER-encoded OID for id-sha224
     pub const SHA2_224: [u8; 11] =
         [0x06u8, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x04];
@@ -107,7 +105,7 @@ pub struct PublicKey<const K: usize, const L: usize> {
 
 
 /// Polynomial coefficients in R, with default R0
-#[derive(Clone, Debug, PartialEq, Zeroize, ZeroizeOnDrop)]
+#[derive(Clone, PartialEq, Zeroize, ZeroizeOnDrop)] // no `Debug`: many hold secrets
 #[repr(align(8))]
 pub(crate) struct R(pub(crate) [i32; 256]);
 pub(crate) const R0: R = R([0i32; 256]);

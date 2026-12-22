@@ -97,6 +97,11 @@ fn sign_attempt_limit_44() {
     let digest = [5u8; 32];
     let res = sk.try_hash_sign_with_seed(&seed, &digest, &[], &fips204::pre_hash::SHA2_256);
     assert!(res.is_ok() || res.err() == Some("ML-DSA.Sign: too many attempts"));
+    // The limit is exact: seed 997 signs on attempt 814, and seed 2813 would need 815
+    for (n, ok) in [(997u32, true), (2813, false)] {
+        seed[..4].copy_from_slice(&n.to_le_bytes());
+        assert_eq!(sk.try_sign_with_seed(&seed, b"m", &[]).is_ok(), ok, "seed {n}");
+    }
 }
 
 
@@ -163,6 +168,13 @@ fn hash_sign_digest_and_oid_checks_44() {
     shifted.extend_from_slice(&digest);
     assert!(!pk.hash_verify(&shifted, &sig, ctx, &pre_hash::SHA2_256[..10]));
 
+    // The length of an OID is one byte, 1 to 127. The long form, from 128 on, is not accepted.
+    for (len, ok) in [(1u8, true), (127, true), (128, false)] {
+        let mut oid = vec![0x06, len];
+        oid.resize(2 + usize::from(len), 0x2a);
+        assert_eq!(sk.try_hash_sign_with_seed(&seed, &digest, ctx, &oid).is_ok(), ok, "{len}");
+    }
+
     // Another DER OID (here 1.2.3.4) takes a digest of up to 1024 bytes
     let other_oid = [0x06, 0x03, 0x2a, 0x03, 0x04];
     for len in [1, 20, 1024] {
@@ -171,4 +183,41 @@ fn hash_sign_digest_and_oid_checks_44() {
         assert!(pk.hash_verify(&digest, &sig, ctx, &other_oid));
     }
     assert!(sk.try_hash_sign_with_seed(&seed, &[9u8; 1025], ctx, &other_oid).is_err());
+}
+
+
+// HashML-DSA has the context limit of pure ML-DSA, 255 bytes. 𝑀′ has one byte for the length, so
+// without the check a longer context would be signed, and accepted, with a wrong length.
+#[test]
+#[cfg(feature = "ml-dsa-44")]
+fn hash_sign_context_limit_44() {
+    use fips204::pre_hash::SHA2_256;
+    let (pk, sk) = ml_dsa_44::KG::keygen_from_seed(&[1u8; 32]);
+    let (seed, digest, ctx) = ([3u8; 32], [7u8; 32], [0u8; 256]);
+    let sig = sk.try_hash_sign_with_seed(&seed, &digest, &ctx[..255], &SHA2_256).unwrap();
+    assert!(pk.hash_verify(&digest, &sig, &ctx[..255], &SHA2_256));
+    assert_eq!(
+        sk.try_hash_sign_with_seed(&seed, &digest, &ctx, &SHA2_256).err(),
+        Some("HashML-DSA.Sign: ctx too long")
+    );
+    // The hook signs the 𝑀′ with the wrong length, so only the check stops this signature
+    #[cfg(feature = "acvp-internal")]
+    #[allow(deprecated)]
+    {
+        use rand_chacha::rand_core::SeedableRng;
+        let m_prime = [&[1u8, 0][..], &ctx, &SHA2_256, &digest].concat();
+        let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(1);
+        let sig = sk.sign_internal(&mut rng, &m_prime, false).unwrap();
+        assert!(pk.verify_internal(&m_prime, &sig));
+        assert!(!pk.hash_verify(&digest, &sig, &ctx, &SHA2_256));
+    }
+}
+
+
+// This stops compiling if a private key no longer implements `ZeroizeOnDrop`.
+#[test]
+#[cfg(feature = "ml-dsa-44")]
+fn private_key_wipes_on_drop_44() {
+    fn check<T: zeroize::ZeroizeOnDrop>() {}
+    check::<ml_dsa_44::PrivateKey>();
 }

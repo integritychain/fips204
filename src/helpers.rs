@@ -28,7 +28,6 @@ pub(crate) fn is_in_range(w: &R, lo: i32, hi: i32) -> bool {
 
 
 /// Partial Barrett-style reduction
-// Arguably very slightly faster than single-step i128 below; worth more experimentation
 #[allow(clippy::cast_possible_truncation)]
 pub(crate) const fn partial_reduce64(a: i64) -> i32 {
     const M: i64 = (1 << 48) / (Q as i64);
@@ -40,15 +39,6 @@ pub(crate) const fn partial_reduce64(a: i64) -> i32 {
     let q = (a * M) >> 48;
     let res = a - q * (Q as i64);
     debug_assert!(res.abs() < 2 * Q as i64, "partial_reduce64 output");
-    res as i32
-}
-
-#[allow(dead_code, clippy::cast_possible_truncation)] // I may come back to this and experiment more
-pub(crate) const fn partial_reduce64b(a: i64) -> i32 {
-    const MM: i64 = ((1 << 64) / (Q as i128)) as i64;
-    let q = (a as i128 * MM as i128) >> 64; // only top half is relevant
-    let res = a - (q as i64 * Q as i64);
-    debug_assert!(res.abs() < 2 * Q as i64, "partial_reduce64b output");
     res as i32
 }
 
@@ -118,7 +108,17 @@ pub(crate) fn mat_vec_mul<const K: usize, const L: usize>(
     a_hat: &[[T; L]; K], u_hat: &[T; L],
 ) -> [T; K] {
     let mut w_hat = [T0; K];
-    let u_hat_mont = to_mont(u_hat);
+    mat_vec_mul_into(a_hat, &to_mont(u_hat), &mut w_hat);
+    w_hat
+}
+
+
+/// As `mat_vec_mul()`, with `u_hat` in Montgomery form, and the result added to `w_hat`, which starts
+/// at zero; see `ntt_into()`.
+#[inline(never)]
+pub(crate) fn mat_vec_mul_into<const K: usize, const L: usize>(
+    a_hat: &[[T; L]; K], u_hat_mont: &[T; L], w_hat: &mut [T; K],
+) {
     for i in 0..K {
         #[allow(clippy::needless_range_loop)] // clarity
         for j in 0..L {
@@ -127,7 +127,6 @@ pub(crate) fn mat_vec_mul<const K: usize, const L: usize>(
             }
         }
     }
-    w_hat
 }
 
 
@@ -146,11 +145,21 @@ pub(crate) fn add_vector_ntt<const K: usize>(v_hat: &[R; K], w_hat: &[R; K]) -> 
 
 // Callers pass `ntt()` outputs, of magnitude at most 34_284_016 (see `ntt()`), or `mont_reduce()`
 // results, below q. Both are inside the 67_058_539 that `partial_reduce64()` accepts.
-#[allow(clippy::cast_possible_truncation)] // as i32
 pub(crate) fn to_mont<const L: usize>(vec_a: &[T; L]) -> [T; L] {
-    core::array::from_fn(|l| {
-        T(core::array::from_fn(|n| partial_reduce64(i64::from(vec_a[l].0[n]) << 32)))
-    })
+    let mut out = [T0; L];
+    to_mont_into(vec_a, &mut out);
+    out
+}
+
+
+/// As `to_mont()`, with the result written in place; see `ntt_into()`.
+#[inline(never)]
+pub(crate) fn to_mont_into<const L: usize>(vec_a: &[T; L], out: &mut [T; L]) {
+    for (out, a) in out.iter_mut().zip(vec_a) {
+        for (o, &e) in out.0.iter_mut().zip(&a.0) {
+            *o = partial_reduce64(i64::from(e) << 32);
+        }
+    }
 }
 
 
@@ -221,6 +230,11 @@ pub(crate) static ZETA_TABLE_MONT: [i32; 256] = gen_zeta_table_mont();
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn neg_mask_is_all_ones_exactly_for_negative_inputs() {
+        assert_eq!([i32::MIN, -1, 0, i32::MAX].map(neg_mask), [-1, -1, 0, 0]);
+    }
 
     // `inv_ntt()` relies on this for every input it is given: the result is congruent modulo q
     // and strictly inside (−q, q). Checked for every value up to 8·(q−1) in magnitude, about
@@ -309,23 +323,5 @@ mod tests {
         assert_eq!(val[0], 4_193_792);
         assert_eq!(val[1], 25_847);
         assert_eq!(val[2], 5_771_523);
-    }
-
-    #[test]
-    fn test_partial_reduce64b() {
-        // Test with various input values
-        assert_eq!(partial_reduce64b(0), 0);
-        assert_eq!(partial_reduce64b(i64::from(Q)), partial_reduce64(i64::from(Q)));
-        assert_eq!(partial_reduce64b(i64::from(-Q)), partial_reduce64b(i64::from(-Q)));
-
-        // Test with large positive and negative values
-        let large_pos = i64::MAX / 64;
-        let large_neg = -i64::MAX / 64;
-        assert!(partial_reduce64b(large_pos).abs() < 2 * Q);
-        assert!(partial_reduce64b(large_neg).abs() < 2 * Q);
-
-        // Test with some specific values
-        assert_eq!(partial_reduce64b(12_345_678), partial_reduce64(12_345_678));
-        assert_eq!(partial_reduce64b(-12_345_678), partial_reduce64(-12_345_678));
     }
 }

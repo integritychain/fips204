@@ -42,15 +42,14 @@ pub(crate) fn pk_encode<const K: usize, const PK_LEN: usize>(
 /// # Algorithm 23: `pkDecode(pk)` on page 33.
 /// Reverses the procedure pkEncode.
 ///
-/// Used in `verify_start()` and deserialization with untrusted input. The call to
-/// `simple_bit_unpack()` will detect malformed input -- an overly conservative (?) route for now.
+/// Used in `verify_start()` and deserialization with untrusted input. Every input of the right
+/// length decodes.
 ///
 /// **Input**:  Public key `pk ∈ B^{32+32·k·(bitlen(q−1)−d)}`. <br>
 /// **Output**: `ρ ∈ B^{32}`, `t1 ∈ R^k` with coefficients in `[0, 2^{bitlen(q−1)−d}−1]`).
 ///
 /// # Errors
-/// Returns an error when the internal `simple_bit_unpack()` invocation finds an element of
-/// `t1` is out of range.
+/// Never returns an error; it passes on the `Result` of `simple_bit_unpack()`.
 pub(crate) fn pk_decode<const K: usize, const PK_LEN: usize>(
     pk: &[u8; PK_LEN],
 ) -> Result<(&[u8; 32], [R; K]), &'static str> {
@@ -163,7 +162,7 @@ pub(crate) fn sk_encode<const K: usize, const L: usize, const SK_LEN: usize>(
 ///
 /// # Errors
 /// Returns an error when an `s_1` or `s_2` coefficient is outside `[−η, η]`. <br>
-#[allow(clippy::similar_names, clippy::type_complexity)]
+#[allow(clippy::type_complexity)]
 pub(crate) fn sk_decode<const K: usize, const L: usize, const SK_LEN: usize>(
     eta: i32, sk: &[u8; SK_LEN],
 ) -> Result<(&[u8; 32], &[u8; 32], &[u8; 64], [R; L], [R; K], [R; K]), &'static str> {
@@ -236,7 +235,7 @@ pub(crate) fn sk_decode<const K: usize, const L: usize, const SK_LEN: usize>(
 /// Encodes a signature into a byte string.
 ///
 /// This is only used in `ml_dsa::sign_finish()` and is not exposed to untrusted input.
-/// The `CTEST` generic is only passed through to the `hint_bit_pack()` leaf function
+/// The `CTEST` generic is passed through to the `hint_bit_pack()` leaf function
 /// such that this logic becomes constant-time.
 ///
 /// **Input**: `c_tilde ∈ B^{λ/4}`,
@@ -252,7 +251,11 @@ pub(crate) fn sig_encode<
 >(
     gamma1: i32, omega: i32, c_tilde: &[u8; LAMBDA_DIV4], z: &[R; L], h: &[R; K],
 ) -> [u8; SIG_LEN] {
-    debug_assert!(z.iter().all(|x| is_in_range(x, gamma1 - 1, gamma1)), "Alg 26: z out of range");
+    // The `dudect` hook (CTEST) skips the norm test on z, so z can be out of range there
+    debug_assert!(
+        CTEST || z.iter().all(|x| is_in_range(x, gamma1 - 1, gamma1)),
+        "Alg 26: z out of range"
+    );
     debug_assert!(h.iter().all(|x| is_in_range(x, 0, 1)), "Alg 26: h out of range");
     debug_assert_eq!(
         SIG_LEN,
@@ -295,7 +298,7 @@ pub(crate) fn sig_encode<
 ///             `h ∈ R^k_2` or `⊥`. <br>
 ///
 /// # Errors
-/// Returns an error when decoded coefficients fall out of range.
+/// Returns an error when the hint is not properly encoded. Any `z` of the right length decodes.
 #[allow(clippy::type_complexity)]
 pub(crate) fn sig_decode<
     const K: usize,
@@ -304,7 +307,7 @@ pub(crate) fn sig_decode<
     const SIG_LEN: usize,
 >(
     gamma1: i32, omega: i32, sigma: &[u8; SIG_LEN],
-) -> Result<([u8; LAMBDA_DIV4], [R; L], Option<[R; K]>), &'static str> {
+) -> Result<([u8; LAMBDA_DIV4], [R; L], [R; K]), &'static str> {
     debug_assert_eq!(
         SIG_LEN,
         LAMBDA_DIV4 + L * 32 * (1 + bit_length(gamma1 - 1)) + omega.unsigned_abs() as usize + K,
@@ -331,8 +334,8 @@ pub(crate) fn sig_decode<
     // 5: h ← HintBitUnpack(y)
     let h = hint_bit_unpack::<K>(omega, &sigma[start + L * step..])?;
 
-    // 6: return (c_tilde, z, h)  -- note h is never really returned as None per result on above line
-    Ok((c_tilde, z, Some(h)))
+    // 6: return (c_tilde, z, h)    ▷ a malformed hint has already returned ⊥, as an error
+    Ok((c_tilde, z, h))
 }
 
 
@@ -459,6 +462,6 @@ mod tests {
             sig_decode::<4, 4, { 128 / 4 }, 2420>(1 << 17, 80, &sigma).unwrap();
         assert_eq!(c_tilde[0..8], c_test[0..8]);
         assert!(z.iter().zip(z_test.iter()).all(|(a, b)| a.0 == b.0));
-        assert!(h.iter().zip(h_test.unwrap().iter()).all(|(a, b)| a.0 == b.0));
+        assert!(h.iter().zip(h_test.iter()).all(|(a, b)| a.0 == b.0));
     }
 }
