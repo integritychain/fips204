@@ -35,13 +35,13 @@ pub fn criterion_benchmark(c: &mut Criterion) {
     let msg = [0u8, 1, 2, 3, 4, 5, 6, 7];
 
     let (pk44, sk44) = ml_dsa_44::try_keygen_with_rng(&mut rng).unwrap();
-    let sig44 = sk44.try_sign(&msg, &[0]).unwrap();
+    let sig44 = sk44.try_sign(&msg, &[]).unwrap();
 
     let (pk65, sk65) = ml_dsa_65::try_keygen_with_rng(&mut rng).unwrap();
-    let sig65 = sk65.try_sign(&msg, &[0]).unwrap();
+    let sig65 = sk65.try_sign(&msg, &[]).unwrap();
 
     let (pk87, sk87) = ml_dsa_87::try_keygen_with_rng(&mut rng).unwrap();
-    let sig87 = sk87.try_sign(&msg, &[0]).unwrap();
+    let sig87 = sk87.try_sign(&msg, &[]).unwrap();
 
     c.bench_function("ml_dsa_44 keygen", |b| b.iter(|| ml_dsa_44::try_keygen_with_rng(&mut rng)));
     c.bench_function("ml_dsa_65 keygen", |b| b.iter(|| ml_dsa_65::try_keygen_with_rng(&mut rng)));

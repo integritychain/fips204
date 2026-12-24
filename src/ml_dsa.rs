@@ -2,11 +2,12 @@
 
 use crate::encodings::{pk_decode, pk_encode, sig_decode, sig_encode, sk_decode, w1_encode};
 use crate::hashing::{
-    expand_a, expand_mask, expand_s, h256_xof, sample_in_ball, scrub_hash_stack, shake256_wiped,
+    expand_a, expand_a_row, expand_mask, expand_s, h256_xof, h256_xof_two, sample_in_ball,
+    scrub_hash_stack, shake256_wiped,
 };
 use crate::helpers::{
-    add_vector_ntt, center_mod, full_reduce32, infinity_norm, mat_vec_mul, mat_vec_mul_into,
-    mont_reduce, partial_reduce32, to_mont, to_mont_into,
+    add_vector_ntt, center_mod, ensure, full_reduce32, infinity_norm, mat_vec_mul,
+    mat_vec_mul_into, mont_reduce, partial_reduce32,
 };
 use crate::high_low::{high_bits, low_bits, make_hint, power2round, use_hint};
 use crate::ntt::{inv_ntt, inv_ntt_into, ntt, ntt_into};
@@ -20,7 +21,8 @@ use zeroize::{Zeroize, Zeroizing};
 /// The bound on signing attempts in `sign_internal()`, from FIPS 204 Appendix C, Table 3. A
 /// correct key reaches it with probability about 2^−256. A private key whose t0 does not match
 /// its other parts can be rejected on every attempt, and without the bound signing would never
-/// finish. The bound also keeps κ ≤ 813·ℓ, so its 16-bit counter cannot wrap.
+/// finish; `expand_private()` does not load such a key, so the bound is a backstop. It also keeps
+/// κ ≤ 813·ℓ, so the 16-bit counter cannot wrap.
 const MAX_SIGN_ATTEMPTS: u16 = 814;
 
 
@@ -33,13 +35,7 @@ const MAX_SIGN_ATTEMPTS: u16 = 814;
 ///
 /// # Errors
 /// Returns an error when the random number generator fails.
-pub(crate) fn key_gen<
-    const CTEST: bool,
-    const K: usize,
-    const L: usize,
-    const PK_LEN: usize,
-    const SK_LEN: usize,
->(
+pub(crate) fn key_gen<const CTEST: bool, const K: usize, const L: usize, const PK_LEN: usize>(
     rng: &mut impl CryptoRngCore, eta: i32,
 ) -> Result<(PublicKey<K, L>, PrivateKey<K, L>), &'static str> {
     //
@@ -52,7 +48,7 @@ pub(crate) fn key_gen<
     rng.try_fill_bytes(&mut xi[..]).map_err(|_| "KeyGen: Random number generator failed")?;
 
     // 5: return ML-DSA.KeyGen_internal(𝜉)
-    Ok(key_gen_internal::<CTEST, K, L, PK_LEN, SK_LEN>(eta, &xi))
+    Ok(key_gen_internal::<CTEST, K, L, PK_LEN>(eta, &xi))
 }
 
 
@@ -67,7 +63,6 @@ pub(crate) fn key_gen_internal<
     const K: usize,
     const L: usize,
     const PK_LEN: usize,
-    const SK_LEN: usize,
 >(
     eta: i32, xi: &[u8; 32],
 ) -> (PublicKey<K, L>, PrivateKey<K, L>) {
@@ -86,13 +81,13 @@ pub(crate) fn key_gen_internal<
 
     // 4: (s_1, s_2) ← ExpandS(ρ′)
     let (s_1, s_2): ([R; L], [R; K]) = expand_s::<CTEST, K, L>(eta, rho_prime);
+    let s_1_hat: [T; L] = ntt(&s_1); // also step 2 of Algorithm 7
 
     // 3: cap_a_hat ← ExpandA(ρ)    ▷ A is generated and stored in NTT representation as Â
     // 5: t ← NTT−1(cap_a_hat ◦ NTT(s_1)) + s_2    ▷ Compute t = As1 + s2
     // 6: (t_1, t_0) ← Power2Round(t, d)    ▷ Compress t
     let (t_1, t_0): ([R; K], [R; K]) = {
         let cap_a_hat: [[T; L]; K] = expand_a::<CTEST, K, L>(&rho);
-        let s_1_hat: [T; L] = ntt(&s_1);
         let as1_hat: [T; K] = mat_vec_mul(&cap_a_hat, &s_1_hat);
         let t_not_reduced: [R; K] = add_vector_ntt(&inv_ntt(&as1_hat), &s_2);
         let t: [R; K] = core::array::from_fn(|k| {
@@ -114,47 +109,41 @@ pub(crate) fn key_gen_internal<
 
     // Precompute the last term of algorithm 8 `Verify()` step 9 on page 27
     // 9: 𝐰Approx ← NTT (𝐀 ∘ NTT(𝐳) − NTT(𝑐) ∘ NTT(𝐭1 ⋅ 2𝑑 ))    ▷ 𝐰Approx = 𝐀𝐳 − 𝑐𝐭1 ⋅ 2𝑑
-    let t1_d2_hat_mont: [T; K] = {
-        let t1_hat_mont: [T; K] = to_mont(&ntt(&t_1));
-        to_mont(&core::array::from_fn(|k| {
-            T(core::array::from_fn(|n| mont_reduce(i64::from(t1_hat_mont[k].0[n]) << D)))
-        }))
-    };
+    let t1_d2_hat: [T; K] = ntt_t1_d2(&t_1);
 
     // Now we have everything we need for public key struct
-    let pk = PublicKey { rho, tr, t1_d2_hat_mont };
+    let pk = PublicKey { rho, tr, t1_d2_hat };
 
     // Now we shift to Algorithm 7 `Sign()` on page 25
 
     // 2: s_1_hat ← NTT(s_1)
-    let s_1_hat_mont: [T; L] = to_mont(&ntt(&s_1));
+    // --> calculated above
 
     // 3: s_2_hat ← NTT(s_2)
-    let s_2_hat_mont: [T; K] = to_mont(&ntt(&s_2));
+    let s_2_hat: [T; K] = ntt(&s_2);
 
     // 4: t_0_hat ← NTT(t_0)
-    let t_0_hat_mont: [T; K] = to_mont(&ntt(&t_0));
+    let t_0_hat: [T; K] = ntt(&t_0);
 
     // Now we have everything we need for private key struct
-    let sk = PrivateKey {
-        rho,
-        cap_k: *cap_k,
-        tr,
-        s_1_hat_mont,
-        s_2_hat_mont,
-        t_0_hat_mont,
-    };
+    let sk = PrivateKey { rho, cap_k: *cap_k, tr, s_1_hat, s_2_hat, t_0_hat };
 
     // 11: return (pk, sk)
     (pk, sk)
 }
 
 
+/// `NTT(t_1 ⋅ 2^𝑑)`, from step 9 of Algorithm 8. As `t_1` is below 2^10, `t_1 ⋅ 2^𝑑` is below q.
+fn ntt_t1_d2<const K: usize>(t_1: &[R; K]) -> [T; K] {
+    ntt(&core::array::from_fn(|k| R(core::array::from_fn(|n| t_1[k].0[n] << D))))
+}
+
+
 /// Message representative 𝜇 ← H(BytesToBits(𝑡𝑟)||𝑀′, 64), step 6 of Algorithm 7 and step 7 of
-/// Algorithm 8. The caller passes `tr` followed by the pieces of 𝑀′ in order, so nothing is
-/// concatenated.
-pub(crate) fn mu(tr_and_mp: &[&[u8]]) -> [u8; 64] {
-    let mut h = h256_xof(tr_and_mp);
+/// Algorithm 8. The input is all of `head` and then all of `tail`, so nothing is concatenated. The
+/// message of pure ML-DSA, which may be in parts, is passed in `tail`.
+pub(crate) fn mu(head: &[&[u8]], tail: &[&[u8]]) -> [u8; 64] {
+    let mut h = h256_xof_two(head, tail);
     let mut mu = [0u8; 64];
     h.read(&mut mu);
     mu
@@ -175,14 +164,15 @@ pub(crate) fn mu(tr_and_mp: &[&[u8]]) -> [u8; 64] {
 // so that pure, pre-hash, internal and external-µ signing all share this function.
 // Further, a deserialized private key struct has a variety of pre-computed
 // elements ready-to-go.
+// It is not inlined, so that its frame lies where loading left its working copies of the key.
 #[allow(clippy::similar_names, clippy::many_single_char_names, clippy::too_many_arguments)]
+#[inline(never)]
 pub(crate) fn sign_internal<
     const CTEST: bool,
     const K: usize,
     const L: usize,
     const LAMBDA_DIV4: usize,
     const SIG_LEN: usize,
-    const SK_LEN: usize,
     const W1_LEN: usize,
 >(
     beta: i32, gamma1: i32, gamma2: i32, omega: i32, tau: i32, esk: &PrivateKey<K, L>,
@@ -192,16 +182,16 @@ pub(crate) fn sign_internal<
     // 1: (ρ, K, tr, s_1, s_2, t_0) ← skDecode(sk)
     // --> calculated in `expand_private()` near the bottom of this file
     // Extract elements from private key (tr is used by the caller, for µ)
-    let PrivateKey { rho, cap_k, tr: _, s_1_hat_mont, s_2_hat_mont, t_0_hat_mont } = esk;
+    let PrivateKey { rho, cap_k, tr: _, s_1_hat, s_2_hat, t_0_hat } = esk;
     //
     // 2: s_1_hat ← NTT(s_1)
-    // --> the montgomery form is extracted from the private key struct above
+    // --> extracted from the private key struct above
     //
     // 3: s_2_hat ← NTT(s_2)
-    // --> the montgomery form is extracted from the private key struct above
+    // --> extracted from the private key struct above
     //
     // 4: t_0_hat ← NTT(t_0)
-    // --> the montgomery form is extracted from the private key struct above
+    // --> extracted from the private key struct above
     //
     // 5: cap_a_hat ← ExpandA(ρ)    ▷ A is generated and stored in NTT representation as Â
     let cap_a_hat: [[T; L]; K] = expand_a::<CTEST, K, L>(rho);
@@ -247,10 +237,8 @@ pub(crate) fn sign_internal<
         {
             let mut y_hat = [T0; L];
             ntt_into(&y, &mut y_hat);
-            let mut y_hat_mont = [T0; L];
-            to_mont_into(&y_hat, &mut y_hat_mont);
             let mut ay_hat = [T0; K];
-            mat_vec_mul_into(&cap_a_hat, &y_hat_mont, &mut ay_hat);
+            mat_vec_mul_into(&cap_a_hat, &y_hat, &mut ay_hat);
             inv_ntt_into(&ay_hat, &mut w);
         }
 
@@ -274,11 +262,11 @@ pub(crate) fn sign_internal<
 
         // 18: ⟨⟨c_s_1⟩⟩ ← NTT−1(c_hat ◦ s_1_hat)
         let mut c_s_1 = [R0; L];
-        challenge_times(c_hat, s_1_hat_mont, &mut c_s_1);
+        challenge_times(c_hat, s_1_hat, &mut c_s_1);
 
         // 19: ⟨⟨c_s_2⟩⟩ ← NTT−1(c_hat ◦ s_2_hat)
         let mut c_s_2 = [R0; K];
-        challenge_times(c_hat, s_2_hat_mont, &mut c_s_2);
+        challenge_times(c_hat, s_2_hat, &mut c_s_2);
 
         // Steps 20, 21 and 26 add and subtract secret coefficients: `y` is within ±γ1 and the
         // `inv_ntt()` results are in [0, q), so nothing nears the limits of an i32. The arithmetic
@@ -315,7 +303,7 @@ pub(crate) fn sign_internal<
 
         // 25: ⟨⟨c_t_0⟩⟩ ← NTT−1(c_hat ◦ t_hat_0)
         let mut c_t_0 = [R0; K];
-        challenge_times(c_hat, t_0_hat_mont, &mut c_t_0);
+        challenge_times(c_hat, t_0_hat, &mut c_t_0);
 
         // 26: h ← MakeHint(−⟨⟨c_t_0⟩⟩, w − ⟨⟨c_s_2⟩⟩ + ⟨⟨c_t_0⟩⟩)    ▷ Signer’s hint
         h = core::array::from_fn(|k| {
@@ -330,7 +318,7 @@ pub(crate) fn sign_internal<
             }))
         });
 
-        // There is effectively no step 22 due to formatting error in spec
+        // There is effectively no step 27 due to formatting oddity in spec
 
         // 28: if ||⟨⟨c_t_0⟩⟩||∞ ≥ Gamma2 or the number of 1’s in h is greater than ω, then (z, h) ← ⊥
         // CTEST is used only for constant-time measurements via `dudect`
@@ -364,12 +352,12 @@ pub(crate) fn sign_internal<
 }
 
 
-/// ⟨⟨c·s⟩⟩ ← NTT−1(ĉ ◦ ŝ), for steps 18, 19 and 25 of signing, with `s_hat_mont` in Montgomery form.
-/// The product with `s_1` or `s_2` gives that vector away, so it is written in place, and the scrub
-/// wipes what registers spilled; see `ntt_into()`.
-fn challenge_times<const N: usize>(c_hat: &T, s_hat_mont: &[T; N], out: &mut [R; N]) {
+/// ⟨⟨c·s⟩⟩ ← NTT−1(ĉ ◦ ŝ), for steps 18, 19 and 25 of signing. The product with `s_1` or `s_2` gives
+/// that vector away, so it is written in place, and the scrub wipes what registers spilled; see
+/// `ntt_into()`.
+fn challenge_times<const N: usize>(c_hat: &T, s_hat: &[T; N], out: &mut [R; N]) {
     let mut product = [T0; N];
-    challenge_product_into(c_hat, s_hat_mont, &mut product);
+    challenge_product_into(c_hat, s_hat, &mut product);
     inv_ntt_into(&product, out);
     scrub_hash_stack();
 }
@@ -377,8 +365,8 @@ fn challenge_times<const N: usize>(c_hat: &T, s_hat_mont: &[T; N], out: &mut [R;
 
 /// ĉ ◦ ŝ, for `challenge_times()`
 #[inline(never)]
-fn challenge_product_into<const N: usize>(c_hat: &T, s_hat_mont: &[T; N], product: &mut [T; N]) {
-    for (p, s) in product.iter_mut().zip(s_hat_mont) {
+fn challenge_product_into<const N: usize>(c_hat: &T, s_hat: &[T; N], product: &mut [T; N]) {
+    for (p, s) in product.iter_mut().zip(s_hat) {
         for (n, e) in p.0.iter_mut().enumerate() {
             *e = mont_reduce(i64::from(c_hat.0[n]) * i64::from(s.0[n]));
         }
@@ -399,11 +387,9 @@ fn challenge_product_into<const N: usize>(c_hat: &T, s_hat_mont: &[T; N], produc
 // elements ready-to-go.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn verify_internal<
-    const CTEST: bool,
     const K: usize,
     const L: usize,
     const LAMBDA_DIV4: usize,
-    const PK_LEN: usize,
     const SIG_LEN: usize,
     const W1_LEN: usize,
 >(
@@ -412,7 +398,7 @@ pub(crate) fn verify_internal<
 ) -> bool {
     //
     // 1: (ro, t_1) ← pkDecode(pk)  pull out pre-computed elements
-    let PublicKey { rho, tr: _, t1_d2_hat_mont } = epk;
+    let PublicKey { rho, tr: _, t1_d2_hat } = epk;
 
     // 2: (c_tilde, z, h) ← sigDecode(σ)    ▷ Signer’s commitment hash c_tilde, response z and hint h
     let Ok((c_tilde, z, h)): Result<([u8; LAMBDA_DIV4], [R; L], [R; K]), &'static str> =
@@ -434,21 +420,19 @@ pub(crate) fn verify_internal<
     // --> computed by the caller with `mu()` and passed in
 
     // 8: c ∈ 𝑅𝑞 ← SampleInBall(c_tilde_1)    ▷ Compute verifier’s challenge from c_tilde
-    let c: R = sample_in_ball::<false>(tau, &c_tilde); // CTEST is always false (as no CT guarantees)
+    let c: R = sample_in_ball::<false>(tau, &c_tilde);
 
     // 5: cap_a_hat ← ExpandA(ρ)    ▷ A is generated and stored in NTT representation as cap_A_hat
     // 9: w′_Approx ← invNTT(cap_A_hat ◦ NTT(z) - NTT(c) ◦ NTT(t_1 · 2^d)    ▷ w′_Approx = Az − ct1·2^d
     let wp_approx: [R; K] = {
-        // CTEST is always false (as no CT guarantees); from step 5 above
-        let cap_a_hat: [[T; L]; K] = expand_a::<CTEST, K, L>(rho);
+        let cap_a_hat: [[T; L]; K] = expand_a::<false, K, L>(rho); // step 5 above
         let z_hat: [T; L] = ntt(&z);
         let az_hat: [T; K] = mat_vec_mul(&cap_a_hat, &z_hat);
         // NTT(t_1 · 2^d) --> extracted from public key struct
         let c_hat: &T = &ntt(&[c])[0];
         inv_ntt(&core::array::from_fn(|k| {
             T(core::array::from_fn(|n| {
-                az_hat[k].0[n]
-                    - mont_reduce(i64::from(c_hat.0[n]) * i64::from(t1_d2_hat_mont[k].0[n]))
+                az_hat[k].0[n] - mont_reduce(i64::from(c_hat.0[n]) * i64::from(t1_d2_hat[k].0[n]))
             }))
         }))
     };
@@ -476,48 +460,75 @@ pub(crate) fn verify_internal<
 
 /// Expand the private/secret key by pre-calculating some constants used in the signing process.
 /// This is only used in the `try_from_bytes()` deserialization functionality.
+/// It is not inlined, so that its working copies of the key lie where signing overwrites them.
 ///
 /// # Errors
-/// Returns an error on malformed private key.
-pub(crate) fn expand_private<const K: usize, const L: usize, const SK_LEN: usize>(
+/// Returns an error on malformed private key, and on a key whose parts do not agree.
+#[inline(never)]
+pub(crate) fn expand_private<
+    const K: usize,
+    const L: usize,
+    const PK_LEN: usize,
+    const SK_LEN: usize,
+>(
     eta: i32, sk: &[u8; SK_LEN],
 ) -> Result<PrivateKey<K, L>, &'static str> {
     //
     // 1: (ρ, K, tr, s_1, s_2, t_0) ← skDecode(sk)
-    let (rho, cap_k, tr, s_1, s_2, t_0) = sk_decode(eta, sk)?;
+    let (mut s_1, mut s_2, mut t_0) = ([R0; L], [R0; K], [R0; K]);
+    let (rho, cap_k, tr) = sk_decode(eta, sk, &mut s_1, &mut s_2, &mut t_0)?;
 
     // 2: s_hat_1 ← NTT(s_1)
-    let s_1_hat_mont: [T; L] = to_mont(&ntt(&s_1));
+    let s_1_hat: [T; L] = ntt(&s_1);
+
+    // Beyond FIPS 204: the parts of the key must agree. t = A·s1 + s2 is recomputed as in key
+    // generation (Algorithm 6, steps 3 and 5 to 9); a key with another t0 or tr is rejected.
+    // Signatures from such a key can fail to verify, and signing can reach the attempt limit.
+    // The matrix is used one row at a time, so that it is never all on the stack.
+    {
+        let mut t_1 = [R0; K];
+        let mut diff = 0i32;
+        for i in 0..K {
+            let row: [[T; L]; 1] = [expand_a_row(rho, i)];
+            let mut as1_hat = [T0; 1];
+            mat_vec_mul_into(&row, &s_1_hat, &mut as1_hat);
+            let t_not_reduced: [R; 1] =
+                add_vector_ntt(&inv_ntt(&as1_hat), core::array::from_ref(&s_2[i]));
+            let t = [R(core::array::from_fn(|n| full_reduce32(t_not_reduced[0].0[n])))];
+            let ([t_1_i], [t_0_i]): ([R; 1], [R; 1]) = power2round(&t);
+
+            // t0 is secret, so the differences are gathered and tested once
+            for n in 0..256 {
+                diff |= t_0_i.0[n] ^ t_0[i].0[n];
+            }
+            t_1[i] = t_1_i;
+        }
+        ensure!(diff == 0, "Alg 25: t0 does not match s1 and s2");
+
+        let mut tr_calc = [0u8; 64];
+        let mut h = h256_xof(&[&pk_encode::<K, PK_LEN>(rho, &t_1)]);
+        h.read(&mut tr_calc);
+        ensure!(tr_calc == *tr, "Alg 25: tr does not match the public key");
+    }
 
     // 3: s_hat_2 ← NTT(s_2)
-    let s_2_hat_mont: [T; K] = to_mont(&ntt(&s_2));
+    let s_2_hat: [T; K] = ntt(&s_2);
 
     // 4: t_hat_0 ← NTT(t_0)
-    let t_0_hat_mont: [T; K] = to_mont(&ntt(&t_0));
+    let t_0_hat: [T; K] = ntt(&t_0);
 
-    Ok(PrivateKey {
-        rho: *rho,
-        cap_k: *cap_k,
-        tr: *tr,
-        s_1_hat_mont,
-        s_2_hat_mont,
-        t_0_hat_mont,
-    })
+    Ok(PrivateKey { rho: *rho, cap_k: *cap_k, tr: *tr, s_1_hat, s_2_hat, t_0_hat })
 }
 
 
-/// Expand the public key by pre-calculating some constants used in the signing process.
+/// Expand the public key by pre-calculating some constants used in the verification process.
 /// This is only used in the `try_from_bytes()` deserialization functionality.
-///
-/// # Errors
-/// Never returns an error; it passes on the `Result` of `pk_decode()`.
 pub(crate) fn expand_public<const K: usize, const L: usize, const PK_LEN: usize>(
     pk: &[u8; PK_LEN],
-) -> Result<PublicKey<K, L>, &'static str> {
+) -> PublicKey<K, L> {
     //
     // 1: (ρ,t_1) ← pkDecode(pk)
-    let (rho, t_1): (&[u8; 32], [R; K]) = pk_decode(pk)?;
-
+    let (rho, t_1): (&[u8; 32], [R; K]) = pk_decode(pk);
 
     // 6: tr ← H(pk, 64)
     let mut h6 = h256_xof(&[pk]);
@@ -526,12 +537,9 @@ pub(crate) fn expand_public<const K: usize, const L: usize, const PK_LEN: usize>
 
     // the last term of:
     // 9: 𝐰Approx ← NTT (𝐀 ∘ NTT(𝐳) − NTT(𝑐) ∘ NTT(𝐭1 ⋅ 2𝑑 ))    ▷ 𝐰Approx = 𝐀𝐳 − 𝑐𝐭1 ⋅ 2𝑑
-    let t1_hat_mont: [T; K] = to_mont(&ntt(&t_1));
-    let t1_d2_hat_mont: [T; K] = to_mont(&core::array::from_fn(|k| {
-        T(core::array::from_fn(|n| mont_reduce(i64::from(t1_hat_mont[k].0[n]) << D)))
-    }));
+    let t1_d2_hat: [T; K] = ntt_t1_d2(&t_1);
 
-    Ok(PublicKey { rho: *rho, tr, t1_d2_hat_mont })
+    PublicKey { rho: *rho, tr, t1_d2_hat }
 }
 
 
@@ -540,48 +548,76 @@ pub(crate) fn private_to_public_key<const K: usize, const L: usize>(
     sk: &PrivateKey<K, L>,
 ) -> PublicKey<K, L> {
     // Extract the pre-computes
-    let PrivateKey { rho, cap_k: _, tr, s_1_hat_mont, s_2_hat_mont, t_0_hat_mont } = sk;
+    let PrivateKey { rho, tr, s_1_hat, s_2_hat, .. } = sk;
 
     let cap_a_hat: [[T; L]; K] = expand_a::<false, K, L>(rho);
 
-    // mont->norm elements to recover s_1_hat
-    let s_1_hat: [T; L] = core::array::from_fn(|l| {
-        T(core::array::from_fn(|n| mont_reduce(i64::from(s_1_hat_mont[l].0[n]))))
-    });
-
-    // mont->norm each n coeff, of L entries of T, then inverse NTT into R
+    // Inverse NTT, each coefficient first through `mont_reduce()`; see `inv_ntt()`
     let s_2: [R; K] = inv_ntt(&core::array::from_fn(|k| {
-        T(core::array::from_fn(|n| mont_reduce(i64::from(s_2_hat_mont[k].0[n]))))
+        T(core::array::from_fn(|n| mont_reduce(i64::from(s_2_hat[k].0[n]))))
     }));
-    // correct each coeff such that they are centered around 0
-    let s_2: [R; K] =
-        core::array::from_fn(|k| R(core::array::from_fn(|n| center_mod(s_2[k].0[n]))));
-
-    let t_0: [R; K] = inv_ntt(&core::array::from_fn(|k| {
-        T(core::array::from_fn(|n| mont_reduce(i64::from(t_0_hat_mont[k].0[n]))))
-    }));
-    let sk_t_0: [R; K] =
-        core::array::from_fn(|k| R(core::array::from_fn(|n| center_mod(t_0[k].0[n]))));
 
     // 5: t ← NTT−1(cap_a_hat ◦ NTT(s_1)) + s_2    ▷ Compute t = As1 + s2
     let t: [R; K] = {
-        let as1_hat: [T; K] = mat_vec_mul(&cap_a_hat, &s_1_hat);
+        let as1_hat: [T; K] = mat_vec_mul(&cap_a_hat, s_1_hat);
         let t_not_reduced: [R; K] = add_vector_ntt(&inv_ntt(&as1_hat), &s_2);
         core::array::from_fn(|k| R(core::array::from_fn(|n| full_reduce32(t_not_reduced[k].0[n]))))
     };
 
     // 6: (t_1, t_0) ← Power2Round(t, d)    ▷ Compress t
-    let (t_1, pk_t_0): ([R; K], [R; K]) = power2round(&t);
-    // Not `debug_assert_eq!`, which would print t0
-    debug_assert!(sk_t_0 == pk_t_0, "private_to_public_key: t0 does not match"); // fuzz target
+    let (t_1, _): ([R; K], [R; K]) = power2round(&t);
 
     // 7: pk ← pkEncode(ρ, t_1)
     // 9: 𝐰Approx ← NTT (𝐀 ∘ NTT(𝐳) − NTT(𝑐) ∘ NTT(𝐭1 ⋅ 2𝑑 ))    ▷ 𝐰Approx = 𝐀𝐳 − 𝑐𝐭1 ⋅ 2𝑑
-    let t1_hat_mont: [T; K] = to_mont(&ntt(&t_1));
-    let t1_d2_hat_mont: [T; K] = to_mont(&core::array::from_fn(|k| {
-        T(core::array::from_fn(|n| mont_reduce(i64::from(t1_hat_mont[k].0[n]) << D)))
-    }));
+    let t1_d2_hat: [T; K] = ntt_t1_d2(&t_1);
 
     // 10: return pk
-    PublicKey { rho: *rho, tr: *tr, t1_d2_hat_mont }
+    PublicKey { rho: *rho, tr: *tr, t1_d2_hat }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Signing stops after the FIPS 204 Appendix C limit of 814 attempts. `expand_private()` rejects
+    // a key whose t0 does not match, so the key is built here: ML-DSA-44, with each t0 coefficient
+    // 2^12 or −2^12 + 1 at random. With this µ and rnd 12 every attempt is rejected, and before the
+    // limit signing never returned.
+    #[test]
+    fn sign_attempt_limit_44() {
+        let (_pk, mut sk) = key_gen_internal::<false, 4, 4, 1312>(2, &[9u8; 32]);
+        let mut state: u64 = 0x1234_5678_9abc_def1;
+        let t_0: [R; 4] = core::array::from_fn(|_| {
+            R(core::array::from_fn(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                if state & 1 == 0 {
+                    1 << 12
+                } else {
+                    1 - (1 << 12)
+                }
+            }))
+        });
+        sk.t_0_hat = ntt(&t_0);
+        let mu = mu(&[&sk.tr, &[0u8], &[0u8], b"m"], &[]);
+        // The limit is exact: rnd 997 signs on attempt 814, and rnd 2813 would need 815
+        let too_many = Some("ML-DSA.Sign: too many attempts");
+        for (n, error) in [(12u32, too_many), (997, None), (2813, too_many)] {
+            let mut rnd = [0u8; 32];
+            rnd[..4].copy_from_slice(&n.to_le_bytes());
+            let res = sign_internal::<false, 4, 4, 32, 2420, 768>(
+                78,
+                1 << 17,
+                (Q - 1) / 88,
+                80,
+                39,
+                &sk,
+                &mu,
+                &rnd,
+            );
+            assert_eq!(res.err(), error, "rnd {n}");
+        }
+    }
 }

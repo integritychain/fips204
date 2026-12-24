@@ -10,7 +10,8 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 /// The caller hashes the message. With one of these OIDs, `try_hash_sign` and `hash_verify` need
 /// the whole digest: 28 bytes for the -224 functions, 32 for the -256 functions and SHAKE128
 /// (256-bit output), 48 for the -384 functions, and 64 for the -512 functions and SHAKE256
-/// (512-bit output). Another OID must be DER-encoded and takes a digest of up to 1024 bytes.
+/// (512-bit output). Another OID must be DER-encoded (only its tag and length are checked) and
+/// takes a digest of 1 to 1024 bytes.
 /// FIPS 204 §5.4 asks for a digest of at least 2λ bits to keep the parameter set's strength:
 /// 256 bits for ML-DSA-44, 384 for ML-DSA-65 and 512 for ML-DSA-87.
 pub mod pre_hash {
@@ -85,9 +86,9 @@ pub struct PrivateKey<const K: usize, const L: usize> {
     pub(crate) rho: [u8; 32],
     pub(crate) cap_k: [u8; 32],
     pub(crate) tr: [u8; 64],
-    pub(crate) s_1_hat_mont: [T; L],
-    pub(crate) s_2_hat_mont: [T; K],
-    pub(crate) t_0_hat_mont: [T; K],
+    pub(crate) s_1_hat: [T; L],
+    pub(crate) s_2_hat: [T; K],
+    pub(crate) t_0_hat: [T; K],
 }
 
 
@@ -95,17 +96,41 @@ pub struct PrivateKey<const K: usize, const L: usize> {
 /// precomputed elements which improve verification performance.
 ///
 /// Implements the [`crate::traits::Verifier`] and [`crate::traits::SerDes`] traits.
-#[derive(Clone, Zeroize, ZeroizeOnDrop)]
+///
+/// Two public keys are equal exactly when their encodings are equal.
+#[derive(Clone)]
 #[repr(align(8))]
 pub struct PublicKey<const K: usize, const L: usize> {
     pub(crate) rho: [u8; 32],
     pub(crate) tr: [u8; 64],
-    pub(crate) t1_d2_hat_mont: [T; K],
+    pub(crate) t1_d2_hat: [T; K],
 }
 
 
+// Shows the name and the public seed ρ, not the cached polynomials (1,024 to 2,048 numbers).
+impl<const K: usize, const L: usize> core::fmt::Debug for PublicKey<K, L> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("PublicKey").field("rho", &self.rho).finish_non_exhaustive()
+    }
+}
+
+
+// Written by hand, so that `T`, which also holds the secret polynomials of a private key, gets
+// no `==`. Everything compared here is public.
+impl<const K: usize, const L: usize> PartialEq for PublicKey<K, L> {
+    fn eq(&self, other: &Self) -> bool {
+        self.rho == other.rho
+            && self.tr == other.tr
+            && self.t1_d2_hat.iter().zip(&other.t1_d2_hat).all(|(a, b)| a.0 == b.0)
+    }
+}
+
+
+impl<const K: usize, const L: usize> Eq for PublicKey<K, L> {}
+
+
 /// Polynomial coefficients in R, with default R0
-#[derive(Clone, PartialEq, Zeroize, ZeroizeOnDrop)] // no `Debug`: many hold secrets
+#[derive(Clone, Zeroize, ZeroizeOnDrop)] // no `Debug` or `==`: many hold secrets
 #[repr(align(8))]
 pub(crate) struct R(pub(crate) [i32; 256]);
 pub(crate) const R0: R = R([0i32; 256]);

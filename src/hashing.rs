@@ -1,6 +1,6 @@
 // This file implements functionality from FIPS 204 section 7.3 Pseudorandom Sampling
 
-use crate::conversion::{bit_unpack_into, coeff_from_half_byte, coeff_from_three_bytes};
+use crate::conversion::{bit_unpack, coeff_from_half_byte, coeff_from_three_bytes};
 use crate::helpers::{bit_length, is_in_range};
 use crate::types::{R, R0, T, T0};
 use sha3::digest::core_api::{Buffer, ExtendableOutputCore, UpdateCore, XofReaderCore};
@@ -14,6 +14,17 @@ use zeroize::{Zeroize, Zeroizing};
 pub(crate) fn h256_xof(v: &[&[u8]]) -> impl XofReader {
     let mut hasher = Shake256::default();
     for b in v {
+        hasher.update(b);
+    }
+    hasher.finalize_xof()
+}
+
+
+/// As `h256_xof()`, over the slices of `v` and then those of `w`, as one input. Used for the
+/// message representative, where the message may be given in parts.
+pub(crate) fn h256_xof_two(v: &[&[u8]], w: &[&[u8]]) -> impl XofReader {
+    let mut hasher = Shake256::default();
+    for b in v.iter().chain(w) {
         hasher.update(b);
     }
     hasher.finalize_xof()
@@ -300,6 +311,13 @@ pub(crate) fn expand_a<const CTEST: bool, const K: usize, const L: usize>(
 }
 
 
+/// Row `r` of the matrix that `expand_a()` gives, for a caller that needs one row at a time.
+#[allow(clippy::cast_possible_truncation)] // s and r as u8
+pub(crate) fn expand_a_row<const L: usize>(rho: &[u8; 32], r: usize) -> [T; L] {
+    core::array::from_fn(|s| rej_ntt_poly::<false>(&[&rho[..], &[s as u8], &[r as u8]]))
+}
+
+
 /// # Algorithm 33: `ExpandS(ρ)` on page 38.
 /// Samples vectors `s1 ∈ R^ℓ_q` and `s2 ∈ R^k_q`, each with coefficients in
 /// the interval `[−η, η]`.
@@ -363,7 +381,7 @@ pub(crate) fn expand_mask<const L: usize>(gamma1: i32, rho: &[u8; 64], mu: u16, 
         scrub_hash_stack();
 
         // 5: y[r] ← BitUnpack(v, γ_1 − 1, γ_1)
-        bit_unpack_into(&v[0..32 * c], gamma1 - 1, gamma1, &mut y[r as usize]);
+        bit_unpack(&v[0..32 * c], gamma1 - 1, gamma1, &mut y[r as usize]);
 
         // 6: end for
     }

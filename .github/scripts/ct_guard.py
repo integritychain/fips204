@@ -5,12 +5,12 @@ without `neg_mask()`.
 
 This catches a barrier removed or bypassed at an existing site. It is not a constant-time check:
 a rewrite of one of these functions needs the compiled code read again. Signing is generic over the
-RNG, so this build has no compiled copy of it, only of the helpers that are not generic.
+RNG, so the crate's own build has no compiled copy of it; CI also runs this on `.github/ct_sign`.
 
 It also fails if signing builds a secret array by value again, or if a function that writes one is
 inlined or its scrub is removed: each can leave secret values on the stack.
 
-usage: ct_guard.py <crate-root> <fips204 .s file> <rust-src library dir> <max signed branches on the `if a > 0` line>
+usage: ct_guard.py <crate-root> <fips204 or ct_sign .s file> <rust-src library dir> <max signed branches on the `if a > 0` line>
 """
 import re, sys, os
 root, asm, libsrc, max_c = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
@@ -19,11 +19,12 @@ COND = {"b" + c for c in CC} | {"cbz", "cbnz"}
 SIGNED = {"bmi", "bpl", "bge", "blt", "bgt", "ble"}
 CORE_FNS = {"wrapping_add", "wrapping_sub", "wrapping_neg", "wrapping_abs", "unsigned_abs", "abs_diff"}
 
-def lines_matching(path, pred):  # production code only: stops at the test module
-    out = set()
+def lines_matching(path, pred):  # production code only: skips the test module
+    out, end = set(), None
     for n, l in enumerate(open(os.path.join(root, path), encoding="utf-8"), 1):
-        if l.strip() == "#[cfg(test)]": break
-        if pred(l): out.add(n)
+        if l.strip() == "#[cfg(test)]": end = l[:l.index("#")] + "}\n"
+        if end is None and pred(l): out.add(n)
+        if l == end: end = None
     return out
 code = lambda l: l.split("//")[0]
 site = {
@@ -48,22 +49,27 @@ assert code(hint[last - 1]).strip() == "neg_mask((r1 ^ v1).wrapping_neg()) & 1",
 # commitment w_1 (two nested `from_fn()`) and ĉ (one `ntt()`).
 sign_src = open(os.path.join(root, "src/ml_dsa.rs"), encoding="utf-8").read()
 steps = "\n".join(code(l) for l in sign_src[sign_src.index("// 11: y"):sign_src.index("// 26: h")].split("\n"))
-by_value = [len(re.findall(r"\b" + f + r"\(", steps)) for f in ("from_fn", "ntt", "inv_ntt", "mat_vec_mul", "to_mont")]
-assert by_value == [2, 1, 0, 0, 0], f"sign_internal(): arrays built by value changed: {by_value}"
-# What registers spilled is wiped only if these functions have frames of their own.
-for path, fns in {"ntt": "ntt_into inv_ntt_into", "helpers": "mat_vec_mul_into to_mont_into", "conversion": "bit_unpack_into",
-                  "ml_dsa": "challenge_product_into", "hashing": "shake256_wiped scrub_hash_stack rej_bounded_poly"}.items():
+by_value = [len(re.findall(r"\b" + f + r"\b", steps)) for f in ("from_fn", "ntt", "inv_ntt", "mat_vec_mul")]
+assert by_value == [2, 1, 0, 0], f"sign_internal(): arrays built by value changed: {by_value}"
+# What registers spilled is wiped, and what loading left is overwritten, only if these functions
+# have frames of their own.
+for path, fns in {"ntt": "ntt_into inv_ntt_into", "helpers": "mat_vec_mul_into", "conversion": "bit_unpack",
+                  "ml_dsa": "challenge_product_into expand_private sign_internal", "hashing": "shake256_wiped scrub_hash_stack rej_bounded_poly"}.items():
     text = open(os.path.join(root, f"src/{path}.rs"), encoding="utf-8").read()
     for f in fns.split(): assert re.search(r"#\[inline\(never\)\]\n(pub\(crate\) )?fn " + f + r"\b", text), f"{f}(): is not #[inline(never)]"
 assert "    inv_ntt_into(&product, out);\n    scrub_hash_stack();\n}" in sign_src, "challenge_times(): does not end with the scrub"
+scrubs = [len(lines_matching(f"src/{p}.rs", lambda l: code(l).strip() == "scrub_hash_stack();")) for p in ("ml_dsa", "hashing")]
+assert scrubs == [3, 3], f"the calls of scrub_hash_stack() in ml_dsa.rs and hashing.rs changed: {scrubs}"
+wipes = [len(lines_matching(f"src/{p}.rs", lambda l: code(l).strip().endswith(".zeroize();"))) for p in ("ml_dsa", "hashing")]
+assert wipes == [1, 6], f"the wipes in ml_dsa.rs and hashing.rs changed: {wipes}"
 
 # D: a mask, absolute value, minimum or maximum written without the helper. The branch such a
 # line compiles to is attributed to the line itself, which rules A and B do not look at, so the
-# source is checked.
+# source is checked. `omega` is a public constant.
 RAW = re.compile(r">>\s*31|abs_diff\(|unsigned_abs\(|\.abs\(\)|\.signum\(\)|\.max\(|\.min\(|\.clamp\(")
 raw_sites = []
-for path in ("src/helpers.rs", "src/high_low.rs", "src/conversion.rs", "src/ml_dsa.rs", "src/ntt.rs", "src/lib.rs"):
-    for n in sorted(lines_matching(path, lambda l: RAW.search(code(l)) and "debug_assert" not in l and "fn neg_mask" not in l)):
+for path in ("src/helpers.rs", "src/high_low.rs", "src/conversion.rs", "src/ml_dsa.rs", "src/ntt.rs", "src/lib.rs", "src/encodings.rs", "src/hashing.rs"):
+    for n in sorted(lines_matching(path, lambda l: RAW.search(code(l).replace("omega.unsigned_abs()", "")) and "debug_assert" not in l and "fn neg_mask" not in l)):
         raw_sites.append(f"{path}:{n}")
 
 enclosing = []  # line number -> name of the fn it is in, for int_macros.rs

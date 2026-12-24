@@ -13,26 +13,26 @@ line as `fips204`.
 > t-values greater than 5 are generally considered a good indication that the function is not constant time. t-values less than 5 does not necessarily imply that the function is constant-time, since there may be other input distributions under which the function behaves significantly differently.
 
 ~~~
-October 14, 2026
-13th Gen Intel® Core™ i7-13700K × 24  Circa 2022  Rust 1.98.1  fips204 v0.5.0
+December 23, 2026
+13th Gen Intel® Core™ i7-13700K × 24  Circa 2022  Rust 1.100.1  fips204 v0.6.0
 
 $ cd dudect  # this directory
 $ cargo +stable clean
-     Removed 0 files
-$ time RUSTFLAGS="-C target-cpu=native" taskset -c 12 cargo +stable run --release  # A ~8 minute run on one P-core
+     Removed 379 files, 157.9MiB total
+$ time RUSTFLAGS="-C target-cpu=native" taskset -c 12 cargo +stable run --release  # A ~9 minute run on one P-core
 
 ...
-    Finished `release` profile [optimized + debuginfo] target(s) in 19.12s
+    Finished `release` profile [optimized + debuginfo] target(s) in 17.13s
      Running `target/release/fips204-dudect`
 
 running 1 bench
-bench keygen_and_sign seeded with 0x5eeb98ba6db29056
-bench keygen_and_sign ... : n == +1.044M, max t = +1.58916, max tau = +0.00156, (5/tau)^2 = 10336778
+bench keygen_and_sign seeded with 0xe9ea68e43f7913ef
+bench keygen_and_sign ... : n == +1.047M, max t = -1.93643, max tau = -0.00189, (5/tau)^2 = 6983116
 
 dudect benches complete
 
 
-real	8m22.583s
-user	8m21.036s
-sys	0m1.416s
+real	8m59.340s
+user	8m57.964s
+sys	0m1.241s
 ~~~

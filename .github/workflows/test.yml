@@ -63,7 +63,9 @@ jobs:
           targets: ${{ matrix.target }}
           components: rust-src
       - name: Build with assembly output and line tables
-        run: cargo build --target ${{ matrix.target }} --release --no-default-features --features "ml-dsa-44 ml-dsa-65 ml-dsa-87"
+        run: |
+          cargo build --target ${{ matrix.target }} --release --no-default-features --features "ml-dsa-44 ml-dsa-65 ml-dsa-87"
+          cargo build --target ${{ matrix.target }} --release --manifest-path .github/ct_sign/Cargo.toml
         env:
           RUSTFLAGS: "-Dwarnings --emit=asm"
           CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
@@ -71,9 +73,11 @@ jobs:
           CARGO_PROFILE_RELEASE_OPT_LEVEL: ${{ matrix.opt_level }}
       - name: No conditional branch at a sign-mask site
         run: |
-          python3 .github/scripts/ct_guard.py . \
-            target/${{ matrix.target }}/release/deps/fips204-*.s \
-            "$(rustc --print sysroot)/lib/rustlib/src/rust/library" 0
+          for asm in target/${{ matrix.target }}/release/deps/fips204-*.s \
+              .github/ct_sign/target/${{ matrix.target }}/release/deps/ct_sign-*.s; do
+            python3 .github/scripts/ct_guard.py . "$asm" \
+              "$(rustc --print sysroot)/lib/rustlib/src/rust/library" 0
+          done
 
 
   cargo_audit:

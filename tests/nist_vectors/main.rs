@@ -253,8 +253,8 @@ fn test_keygen() {
             macro_rules! runtest {
                 ($pc:ident) => {{
                     let (pk_act, sk_act) = $pc::KG::keygen_from_seed(&seed);
-                    assert_eq!(pk_exp, pk_act.into_bytes(), "{loc}");
-                    assert_eq!(sk_exp, sk_act.into_bytes(), "{loc}");
+                    assert_eq!(pk_exp, pk_act.to_bytes(), "{loc}");
+                    assert_eq!(sk_exp, *sk_act.to_bytes(), "{loc}");
                 }};
             }
             tally.count(dispatch!(set, runtest));
@@ -310,16 +310,17 @@ fn siggen(name: &str, which: &str) {
                     let sk = if seed_format {
                         let xi: [u8; 32] = hex(test, "seed", &loc).try_into().unwrap();
                         let (_pk, sk) = $pc::KG::keygen_from_seed(&xi);
-                        assert_eq!(sk_bytes, sk.clone().into_bytes(), "{loc} seed expands to sk");
+                        assert_eq!(sk_bytes, *sk.to_bytes(), "{loc} seed expands to sk");
                         sk
                     } else {
-                        $pc::PrivateKey::try_from_bytes(sk_bytes.clone().try_into().unwrap())
+                        $pc::PrivateKey::try_from_bytes(sk_bytes.as_slice().try_into().unwrap())
                             .unwrap()
                     };
                     let pk2 = sk.get_public_key();
-                    assert_eq!(pk_bytes, pk2.into_bytes(), "{loc}");
-                    let pk1 = $pc::PublicKey::try_from_bytes(pk_bytes.clone().try_into().unwrap())
-                        .unwrap();
+                    assert_eq!(pk_bytes, pk2.to_bytes(), "{loc}");
+                    let pk1 =
+                        $pc::PublicKey::try_from_bytes(pk_bytes.as_slice().try_into().unwrap())
+                            .unwrap();
                     let sig: [u8; $pc::SIG_LEN] = sig_exp.clone().try_into().unwrap();
                     let (sig_act, verified) = match kind {
                         Kind::Pure => {
@@ -394,8 +395,9 @@ fn test_sigver() {
 
             macro_rules! runtest {
                 ($pc:ident) => {{
-                    let pk = $pc::PublicKey::try_from_bytes(pk_bytes.clone().try_into().unwrap())
-                        .unwrap();
+                    let pk =
+                        $pc::PublicKey::try_from_bytes(pk_bytes.as_slice().try_into().unwrap())
+                            .unwrap();
                     // A signature of the wrong length fails to verify.
                     let res = match signature.as_slice().try_into() {
                         Err(_) => false,

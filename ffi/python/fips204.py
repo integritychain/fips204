@@ -106,7 +106,7 @@ Please report issues at https://github.com/integritychain/fips204/issues
 from __future__ import annotations
 
 """__version__ should track package.version from  ../Cargo.toml"""
-__version__ = "0.5.2"
+__version__ = "0.6.0"
 __author__ = "Daniel Kahn Gillmor <dkg@fifthhorseman.net>"
 __all__ = [
     "ML_DSA_44",
@@ -226,21 +226,16 @@ class PublicKey:
 
     """
 
-    def __init__(self, data: Union[bytes, int]) -> None:
-        """Create ML-DSA Public Key from bytes (or strength level)."""
-        if isinstance(data, bytes):
-            self._strength = _ML_DSA.strength_from_length("PUBKEY_SIZE", len(data))
-        elif isinstance(data, int):
-            self._strength = data
-        else:
-            raise Exception(
-                "Initialize ML-DSA Public Key with "
-                f"bytes or a strength level, not {type(data)}"
+    def __init__(self, data: bytes) -> None:
+        """Create ML-DSA Public Key from bytes."""
+        if not isinstance(data, bytes):
+            raise TypeError(
+                f"Initialize ML-DSA Public Key with bytes, not {type(data)}"
             )
+        self._strength = _ML_DSA.strength_from_length("PUBKEY_SIZE", len(data))
         self._ffi = _ML_DSA.strength(self._strength)
         self._pubkey = self._ffi["PublicKey"]()
-        if isinstance(data, bytes):
-            self._set(data)
+        self._set(data)
 
     def __repr__(self) -> str:
         return f"<ML-DSA-{self._strength} Public Key>"
@@ -364,21 +359,16 @@ class PrivateKey:
     sign() a message with a given context to get back a bytes object that is a signature.
     """
 
-    def __init__(self, data: Union[bytes, int]) -> None:
-        """Create ML-DSA Private Key from bytes (or strength level)."""
-        if isinstance(data, bytes):
-            self._strength = _ML_DSA.strength_from_length("PRIVKEY_SIZE", len(data))
-        elif isinstance(data, int):
-            self._strength = data
-        else:
-            raise Exception(
-                "Initialize ML-DSA Private Key with bytes "
-                f"or a strength level, not {type(data)}"
+    def __init__(self, data: bytes) -> None:
+        """Create ML-DSA Private Key from bytes."""
+        if not isinstance(data, bytes):
+            raise TypeError(
+                f"Initialize ML-DSA Private Key with bytes, not {type(data)}"
             )
+        self._strength = _ML_DSA.strength_from_length("PRIVKEY_SIZE", len(data))
         self._ffi = _ML_DSA.strength(self._strength)
         self._privkey = self._ffi["PrivateKey"]()
-        if isinstance(data, bytes):
-            self._set(data)
+        self._set(data)
 
     def __repr__(self) -> str:
         return f"<ML-DSA-{self._strength} Private Key>"
@@ -649,8 +639,9 @@ class _ML_DSA:
     def _keygen_from_seed(
         cls, strength: int, seed: Optional[Seed]
     ) -> Tuple[PublicKey, PrivateKey]:
-        pubkey = PublicKey(strength)
-        privkey = PrivateKey(strength)
+        # All zeros until the library fills them in; they are returned only if it does
+        pubkey = PublicKey(bytes(cls.params[strength]["PUBKEY_SIZE"]))
+        privkey = PrivateKey(bytes(cls.params[strength]["PRIVKEY_SIZE"]))
 
         ret = Err(
             cls.strength(strength)["keygen_from_seed"](

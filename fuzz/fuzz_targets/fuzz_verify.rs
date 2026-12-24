@@ -94,8 +94,8 @@ fuzz_target!(|data: &[u8]| {
         let (pk, sk) = &ml_dsa_65_keypair;
         if let Ok(sig) = sk.try_sign(msg, ctx) {
             // Serialize and deserialize the public key
-            let pk_bytes = pk.clone().into_bytes();
-            if let Ok(recovered_pk) = ml_dsa_65::PublicKey::try_from_bytes(pk_bytes) {
+            let pk_bytes = pk.to_bytes();
+            if let Ok(recovered_pk) = ml_dsa_65::PublicKey::try_from_bytes(&pk_bytes) {
                 assert!(recovered_pk.verify(msg, &sig, ctx));
             }
         }

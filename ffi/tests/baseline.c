@@ -14,7 +14,8 @@ int main(int argc, const char **argv) {
   MLDSA_public_key otherpub;
   MLDSA_signature sig;
   MLDSA_signature sig_2;
-  ml_dsa_seed seed;
+  ml_dsa_seed seed = { { 0 } };
+  ml_dsa_seed seed_2 = { { 0 } };
   ml_dsa_err err;
   MLDSA_public_key pub_weird;
   MLDSA_private_key priv_weird;
@@ -27,6 +28,18 @@ int main(int argc, const char **argv) {
   const size_t ctxlen = 7;
   const size_t badctxlen = 6;
   const size_t badmsglen = 6;
+
+  if (ml_dsa_populate_seed (&seed) || ml_dsa_populate_seed (&seed_2))
+    return 1;
+  if (!memcmp(&seed, &seed_2, sizeof(seed))) {
+    fprintf (stderr, "populated seeds match; they should use entropy\n");
+    return 6;
+  }
+  err = ml_dsa_populate_seed (NULL);
+  if (err != ML_DSA_NULL_PTR_ERROR) {
+    fprintf (stderr, "populate_seed(NULL) should have failed with null pointer error, got %d\n", err);
+    return 1;
+  }
 
   memset (&seed, 0, sizeof(seed));
 
@@ -175,6 +188,20 @@ int main(int argc, const char **argv) {
   err = MLDSA_sign (&priv_weird, msg, msglen, ctx, ctxlen, &sig);
   if (err != ML_DSA_DESERIALIZATION_ERROR) {
     fprintf (stderr, "Signing with a private_key of all 0xff octets should have failed with deserialization error, got %d\n", err);
+    return 1;
+  }
+
+  /* The parts of a private key must agree. Here the last byte of t0 is changed. */
+  priv_weird = priv;
+  priv_weird.data[sizeof(priv_weird.data) - 1] ^= 1;
+  err = MLDSA_sign (&priv_weird, msg, msglen, ctx, ctxlen, &sig);
+  if (err != ML_DSA_DESERIALIZATION_ERROR) {
+    fprintf (stderr, "Signing with an inconsistent private_key should have failed with deserialization error, got %d\n", err);
+    return 1;
+  }
+  err = MLDSA_get_public_key (&priv_weird, &otherpub);
+  if (err != ML_DSA_DESERIALIZATION_ERROR) {
+    fprintf (stderr, "get_public_key() of an inconsistent private_key should have failed with deserialization error, got %d\n", err);
     return 1;
   }
 

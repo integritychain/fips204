@@ -324,5 +324,35 @@ def process(testtype: str) -> bool:
 if os.environ.get("VERBOSE", None) is not None:
     logging.basicConfig(level=logging.DEBUG)
 
+# A key is made from bytes only. An integer once gave an all-zero key, which accepts forgeries.
+for key_type in (fips204.PublicKey, fips204.PrivateKey):
+    try:
+        key_type(44)  # type: ignore[arg-type]
+    except TypeError:
+        pass
+    else:
+        raise AssertionError(f"{key_type} accepts an integer")
+
+# A private key whose parts do not agree (here the last byte of t0 is changed) is rejected when it
+# signs, and so is an empty digest, with the return codes that CHANGELOG.md gives for 0.6.0.
+for kt in (fips204.ML_DSA_44, fips204.ML_DSA_65, fips204.ML_DSA_87):
+    (pub, priv) = kt.keygen()
+    assert bytes(kt.keygen()[0]) != bytes(pub), f"{kt.__name__}: keygen() repeats a key"
+    raw = bytes(priv)
+    altered = fips204.PrivateKey(raw[:-1] + bytes([raw[-1] ^ 1]))
+    oid = b"\x06\x03\x2a\x03\x04"
+    for call, code in (
+        (lambda: altered.sign(b""), "DESERIALIZATION_ERROR"),
+        (lambda: altered.hash_sign(b"digest", oid), "DESERIALIZATION_ERROR"),
+        (lambda: priv.hash_sign(b"", oid), "SIGN_ERROR"),
+    ):
+        try:
+            call()
+        except Exception as e:
+            assert code in str(e), f"{kt.__name__}: {e}"
+        else:
+            raise AssertionError(f"{kt.__name__}: no {code}")
+    assert not pub.hash_verify(priv.hash_sign(b"digest", oid), b"", oid)
+
 ran = [process(t) for t in ["keyGen", "sigVer", "sigGen"]]
 assert any(ran), f"no NIST vector files under {VECTORS}"

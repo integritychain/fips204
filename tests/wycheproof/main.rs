@@ -251,7 +251,7 @@ fn sign(kind: &str) {
                                 if let Some(pk_exp) = &pk_exp {
                                     assert_eq!(
                                         *pk_exp,
-                                        pk.into_bytes(),
+                                        pk.to_bytes(),
                                         "{loc} seed expands to publicKey"
                                     );
                                 }
@@ -261,7 +261,7 @@ fn sign(kind: &str) {
                             hex(group, "privateKey", &loc)
                                 .try_into()
                                 .ok()
-                                .map(|b: [u8; $pc::SK_LEN]| $pc::PrivateKey::try_from_bytes(b))
+                                .map(|b: [u8; $pc::SK_LEN]| $pc::PrivateKey::try_from_bytes(&b))
                         };
                         let rnd = opt_hex(test, "rnd");
                         let hedged = rnd.is_some();
@@ -278,7 +278,7 @@ fn sign(kind: &str) {
                             Some(Ok(sk)) => {
                                 let pk = sk.get_public_key();
                                 if let Some(pk_exp) = &pk_exp {
-                                    assert_eq!(*pk_exp, pk.clone().into_bytes(), "{loc} publicKey");
+                                    assert_eq!(*pk_exp, pk.to_bytes(), "{loc} publicKey");
                                 }
                                 // (signature, whether it verifies); None when the hooks are off
                                 let got = if test.get("msg").is_some() {
@@ -354,7 +354,7 @@ fn wycheproof_verify() {
                         let ctx = opt_hex(test, "ctx").unwrap_or_default();
                         match (pk, sig) {
                             (Some(pk), Some(sig)) => {
-                                let verified = $pc::PublicKey::try_from_bytes(pk)
+                                let verified = $pc::PublicKey::try_from_bytes(&pk)
                                     .is_ok_and(|pk| pk.verify(&hex(test, "msg", &loc), &sig, &ctx));
                                 assert_eq!(valid(test), verified, "{loc} ({})", test["comment"]);
                             }

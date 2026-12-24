@@ -27,22 +27,6 @@ pub(crate) fn is_in_range(w: &R, lo: i32, hi: i32) -> bool {
 }
 
 
-/// Partial Barrett-style reduction
-#[allow(clippy::cast_possible_truncation)]
-pub(crate) const fn partial_reduce64(a: i64) -> i32 {
-    const M: i64 = (1 << 48) / (Q as i64);
-    debug_assert!(a.abs() < (67_058_539 << 32), "partial_reduce64 input");
-    let x = a >> 23;
-    let a = a - x * (Q as i64);
-    let x = a >> 23;
-    let a = a - x * (Q as i64);
-    let q = (a * M) >> 48;
-    let res = a - q * (Q as i64);
-    debug_assert!(res.abs() < 2 * Q as i64, "partial_reduce64 output");
-    res as i32
-}
-
-
 /// Partially reduce a signed 32-bit value mod Q ---> `-Q <~ result <~ Q`
 // Considering the positive case for `a`, bits 23 and above can be loosely
 // viewed as the 'number of Q' contained within `a` (with some rounding-down
@@ -102,28 +86,27 @@ pub(crate) fn center_mod(m: i32) -> i32 {
 
 
 /// # Algorithm 48: `MatrixVectorNTT(M_hat, v_hat)` on page 46.
-/// Matrix by vector multiplication: `w_hat` = `A_hat` mul `u_hat`.
+/// Matrix by vector multiplication: `w_hat` = `A_hat` mul `u_hat`, times 2^−32; see `inv_ntt()`.
 #[must_use]
 pub(crate) fn mat_vec_mul<const K: usize, const L: usize>(
     a_hat: &[[T; L]; K], u_hat: &[T; L],
 ) -> [T; K] {
     let mut w_hat = [T0; K];
-    mat_vec_mul_into(a_hat, &to_mont(u_hat), &mut w_hat);
+    mat_vec_mul_into(a_hat, u_hat, &mut w_hat);
     w_hat
 }
 
 
-/// As `mat_vec_mul()`, with `u_hat` in Montgomery form, and the result added to `w_hat`, which starts
-/// at zero; see `ntt_into()`.
+/// As `mat_vec_mul()`, with the result added to `w_hat`, which starts at zero; see `ntt_into()`.
 #[inline(never)]
 pub(crate) fn mat_vec_mul_into<const K: usize, const L: usize>(
-    a_hat: &[[T; L]; K], u_hat_mont: &[T; L], w_hat: &mut [T; K],
+    a_hat: &[[T; L]; K], u_hat: &[T; L], w_hat: &mut [T; K],
 ) {
     for i in 0..K {
         #[allow(clippy::needless_range_loop)] // clarity
         for j in 0..L {
             for (n, e) in w_hat[i].0.iter_mut().enumerate() {
-                *e += mont_reduce(i64::from(a_hat[i][j].0[n]) * i64::from(u_hat_mont[j].0[n]));
+                *e += mont_reduce(i64::from(a_hat[i][j].0[n]) * i64::from(u_hat[j].0[n]));
             }
         }
     }
@@ -140,26 +123,6 @@ pub(crate) fn mat_vec_mul_into<const K: usize, const L: usize>(
 #[must_use]
 pub(crate) fn add_vector_ntt<const K: usize>(v_hat: &[R; K], w_hat: &[R; K]) -> [R; K] {
     core::array::from_fn(|k| R(core::array::from_fn(|n| v_hat[k].0[n] + w_hat[k].0[n])))
-}
-
-
-// Callers pass `ntt()` outputs, of magnitude at most 34_284_016 (see `ntt()`), or `mont_reduce()`
-// results, below q. Both are inside the 67_058_539 that `partial_reduce64()` accepts.
-pub(crate) fn to_mont<const L: usize>(vec_a: &[T; L]) -> [T; L] {
-    let mut out = [T0; L];
-    to_mont_into(vec_a, &mut out);
-    out
-}
-
-
-/// As `to_mont()`, with the result written in place; see `ntt_into()`.
-#[inline(never)]
-pub(crate) fn to_mont_into<const L: usize>(vec_a: &[T; L], out: &mut [T; L]) {
-    for (out, a) in out.iter_mut().zip(vec_a) {
-        for (o, &e) in out.0.iter_mut().zip(&a.0) {
-            *o = partial_reduce64(i64::from(e) << 32);
-        }
-    }
 }
 
 
@@ -253,9 +216,9 @@ mod tests {
         assert_eq!(partial_reduce32(-62_914_560), -4_251_641);
     }
 
-    // Private-key serialization and `get_public_key()` center the canonical coefficients that
-    // `inv_ntt()` returns with `center_mod()`; they used the comparison below. Signing also
-    // passes negative values, so the whole of (−q, q) is checked against m mod± q (section 2.3).
+    // Private-key serialization centers the canonical coefficients that `inv_ntt()` returns with
+    // `center_mod()`; it used the comparison below. Signing also passes negative values, so the
+    // whole of (−q, q) is checked against m mod± q (section 2.3).
     #[test]
     fn center_mod_centers_every_coefficient() {
         for x in 0..Q {

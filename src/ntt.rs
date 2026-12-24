@@ -13,8 +13,9 @@ use crate::Q;
 /// **Output**: `w_hat = (w_hat[0], ... , w_hat[255]) ∈ T_q`
 ///
 /// The output is not reduced. Each of the 8 layers adds or subtracts one `mont_reduce()` result,
-/// so by the bound given there an input of magnitude at most `2^19` (the largest any caller
-/// passes: `z` and `y`) gives outputs of magnitude at most `34_284_016`.
+/// so by the bound given there an input of magnitude at most `q − 1` (the largest any caller
+/// passes: `t1·2^d`) gives outputs of magnitude at most `42_263_617`. The product of two outputs
+/// is then far inside what `mont_reduce()` accepts, so they are multiplied as they are.
 pub(crate) fn ntt<const KL: usize>(w: &[R; KL]) -> [T; KL] {
     let mut w_hat = [T0; KL];
     ntt_into(w, &mut w_hat);
@@ -93,11 +94,14 @@ pub(crate) fn ntt_into<const KL: usize>(w: &[R; KL], w_hat: &mut [T; KL]) {
 
 
 /// # Algorithm 42 NTT−1 (`w_hat`) on page 44.
-/// Computes the inverse of the Number-Theoretic Transform. An inner loop over `w/w_hat` has
-/// been refactored into this function, so it processes an array of elements.
+/// Computes the inverse of the Number-Theoretic Transform, times 2^32. An inner loop over
+/// `w/w_hat` has been refactored into this function, so it processes an array of elements.
+///
+/// The factor 2^32 cancels the 2^−32 that `mont_reduce()` puts into each product in `T_q`. To
+/// invert a transform that has not been multiplied, a caller applies `mont_reduce()` to it first.
 ///
 /// **Input**: `w_hat` = `(w_hat[0], . . . , w_hat[255]) ∈ T_q` <br>
-/// **Output**: polynomial `w(X) = ∑_{j=0}^{255} w_j X^j ∈ R_q`
+/// **Output**: polynomial `2^32·w(X) = 2^32·∑_{j=0}^{255} w_j X^j ∈ R_q`, coefficients in `[0, q)`
 ///
 /// The input need not be reduced: callers pass sums of up to `L + 1` Montgomery products, about
 /// `4·q` in magnitude for ML-DSA-87. Each coefficient is first brought into `(−q, q)`, because
@@ -115,8 +119,9 @@ pub(crate) fn inv_ntt<const KL: usize>(w_hat: &[T; KL]) -> [R; KL] {
 #[inline(never)]
 pub(crate) fn inv_ntt_into<const KL: usize>(w_hat: &[T; KL], w_out: &mut [R; KL]) {
     //
+    // f·2^64 mod q, for step 23: 2^32 for the output, and 2^32 that its `mont_reduce()` takes out
     #[allow(clippy::cast_possible_truncation)]
-    const F_MONT: i64 = 8_347_681_i128.wrapping_mul(1 << 32).rem_euclid(Q as i128) as i64;
+    const F_MONT: i64 = ((1 << 64) % (Q as i128) * 8_347_681 % (Q as i128)) as i64;
     // The bound above: 256 inputs of magnitude at most q − 1 sum to an `i32`
     const _: () = assert!(256 * (Q as i64 - 1) <= i32::MAX as i64);
     //
@@ -219,7 +224,7 @@ mod tests {
         result
     }
 
-    // Algorithm 42's result from the definition of the transform rather than its butterflies.
+    // Algorithm 42's result, times 2^32, from the definition of the transform rather than its butterflies.
     // Algorithm 41 lists w at the 256 roots of X^256 + 1 in the order ζ_0, −ζ_0, …, ζ_127, −ζ_127,
     // where ζ_i = ζ^BitRev8(128 + i), so w_j = 256^−1 · ∑_i w_hat[i] · root_i^−j.
     // Each step is reduced modulo q in an i64, so nothing here can overflow.
@@ -238,6 +243,7 @@ mod tests {
             }
         }
         let f = pow_mod(256, (Q - 2).unsigned_abs()); // 256^−1, by Fermat's little theorem
+        let f = f * ((1 << 32) % q) % q;
         core::array::from_fn(|j| i32::try_from(w[j] * f % q).expect("below q"))
     }
 
@@ -281,22 +287,22 @@ mod tests {
         }
     }
 
-    // The output bound in `ntt()`'s comment. The first part redoes its arithmetic: from 2^19, each
-    // layer adds one `mont_reduce()` result of a product with a zeta below q, and `to_mont()` needs
-    // the total below `partial_reduce64()`'s limit. That part cannot see a change to `ntt()`, so
-    // the second part runs `ntt()` on the largest inputs and holds its outputs to the bound.
+    // The output bound in `ntt()`'s comment. The first part redoes its arithmetic: from q − 1, each
+    // layer adds one `mont_reduce()` result of a product with a zeta below q, and `mont_reduce()`
+    // must accept the product of two outputs. That part cannot see a change to `ntt()`, so the
+    // second part runs `ntt()` on the largest inputs and holds its outputs to the bound.
     #[test]
-    fn ntt_output_bound_fits_partial_reduce64() {
+    fn ntt_output_bound_fits_mont_reduce() {
         let (q, zeta_max) = (i64::from(Q), i64::from(Q - 1));
-        let mut bound = 1 << 19;
+        let mut bound = q - 1;
         for _layer in 0..8 {
             bound += (zeta_max * bound + (1 << 31) * q) >> 32; // see `mont_reduce()`
         }
-        assert_eq!(bound, 34_284_016);
-        assert!(bound < 67_058_539);
+        assert_eq!(bound, 42_263_617);
+        assert!(bound * bound <= i64::from(i32::MAX) * q);
 
         for signs in sign_patterns() {
-            let input: [i32; 256] = core::array::from_fn(|i| signs[i] << 19);
+            let input: [i32; 256] = core::array::from_fn(|i| signs[i] * (Q - 1));
             assert!(ntt(&[R(input)])[0].0.iter().all(|&w_hat| i64::from(w_hat).abs() <= bound));
         }
     }

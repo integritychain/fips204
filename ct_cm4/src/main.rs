@@ -32,7 +32,7 @@ fn main() -> ! {
     rtt_init_print!();
 
     let mut i = 0u32;
-    let pk = PublicKey::try_from_bytes(PUBLIC_KEY).unwrap();
+    let pk = PublicKey::try_from_bytes(&PUBLIC_KEY).unwrap();
 
     loop {
         if (i % 50) == 0 {

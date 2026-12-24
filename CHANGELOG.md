@@ -5,6 +5,34 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.6.0 (unreleased)
+
+Breaking and hardening release. Keys, signatures and verification results are unchanged for every input that is still accepted.
+
+### Migration from 0.5.x
+- `SerDes::try_from_bytes` takes the key bytes by reference: `PrivateKey::try_from_bytes(&bytes)`. The argument is a `&[u8; SK_LEN]` or `&[u8; PK_LEN]`; a slice converts with `<&[u8; SK_LEN]>::try_from(slice)`.
+- `SerDes::to_bytes(&self)` replaces `into_bytes(self)` and does not consume the key. For a private key it returns `Zeroizing<[u8; SK_LEN]>` (re-exported as `fips204::Zeroizing`), which dereferences to the array and wipes it when dropped; write `*sk.to_bytes()` where a plain array is needed, and wipe that copy yourself. Where a `&[u8]` is expected, pass `&bytes[..]` or `bytes.as_ref()`: for a private key, `&bytes` does not convert. `SerDes` has a new associated type for this return value, `Bytes: AsRef<[u8]>`.
+- The traits `KeyGen`, `Signer`, `Verifier` and `SerDes` are sealed: they are used as before, but cannot be implemented outside this crate.
+- `PrivateKey::try_from_bytes` rejects a private key whose parts do not agree: it recomputes `t0` and `tr` from ρ, `s1` and `s2`, and returns an error if they differ from the stored ones. Before, such a key loaded; its signatures could fail to verify, and signing could reach the attempt limit.
+- `PublicKey` no longer implements `Zeroize` or `ZeroizeOnDrop`. In a struct that derives either trait, a field holding a public key now needs `#[zeroize(skip)]`.
+- The `try_hash_sign` functions and `hash_verify` reject an empty digest.
+- Python: `PublicKey` and `PrivateKey` take only `bytes`. Before, they also took a strength level (`PublicKey(44)`) and then held an all-zero key, for which anyone can make a signature that verifies. Use `ML_DSA_44.keygen()` to make a key.
+- The C library (`libfips204`, crate `fips204-ffi`) and the Python bindings keep their header, ABI and library name. Their functions that take a private key return `ML_DSA_DESERIALIZATION_ERROR` for one whose parts do not agree; Python raises it when such a key signs, not in `PrivateKey(data)`. For an empty digest, `hash_sign` returns `ML_DSA_SIGN_ERROR` and `hash_verify` returns `ML_DSA_VERIFICATION_FAILURE`.
+
+### Added
+- Signing and verifying a message held in several parts, without joining them: `Signer::try_multipart_sign`, `try_multipart_sign_with_rng` and `try_multipart_sign_with_seed`, and `Verifier::multipart_verify`. The signature is the ordinary ML-DSA signature of the parts in order; where one part ends and the next begins is not signed. Thanks to @geraldhmt for the proposal and a reference implementation (#35).
+- `PublicKey` implements `Debug` (showing ρ only), `PartialEq` and `Eq`.
+
+### Changed
+- `try_from_bytes` no longer copies the encoded key. It took the array by value, which could leave a copy of the caller's private-key bytes on the stack that the crate could not wipe. The loaded key is still returned by value, and a copy of it can remain on the stack as before. Thanks to @geraldhmt.
+- Serializing a private key wipes its working buffer. The C library borrows a loaded private key instead of moving it, so that the key is wiped where it was loaded. Zeroization stays best effort: copies the compiler makes when a value is moved can remain on the stack.
+- Signing writes its secret arrays in place. Before, some optimized builds left intermediate values on the stack after a signing call, and part of the private key can be computed from such a value and the signature.
+- The hint bit in signing is computed without a comparison, which removes a branch on its value that remained on big-endian 64-bit PowerPC at opt-level 1.
+- The documentation of key generation and signing says that the constant-time claim is at the source level, as the README does.
+
+### Fixed
+- With the `dudect` measurement feature on, `dudect_keygen_sign_with_rng` no longer panics in builds with debug assertions.
+
 ## 0.5.2 (2026-12-20)
 
 Security release. No API change, and results are unchanged.

@@ -16,7 +16,7 @@ any unsafe code. All three security parameter sets are fully functional and test
 constant-time within each attempt, at the source level: they do not branch on secret data, though rejection sampling
 makes the number of attempts vary. The crate does not require the standard library (it is `#![no_std]`), makes no heap
 allocations (no `alloc` needed), and exposes the `RNG`, so it suits the full range of applications from server down to
-bare metal. The API is stabilized, and the code is heavily biased towards safety and correctness.
+bare metal. The code is heavily biased towards safety and correctness.
 
 See <https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.204.pdf> for a full description of the target functionality.
 
@@ -37,11 +37,11 @@ let (pk1, sk) = ml_dsa_44::try_keygen()?;  // Generate both public and secret ke
 let sig = sk.try_sign(&message, &[])?;  // Use the secret key to generate a message signature
 
 // Serialize then send the public key, message and signature
-let (pk_send, msg_send, sig_send) = (pk1.into_bytes(), message, sig);
+let (pk_send, msg_send, sig_send) = (pk1.to_bytes(), message, sig);
 let (pk_recv, msg_recv, sig_recv) = (pk_send, msg_send, sig_send);
 
 // Deserialize the public key and signature, then verify the message
-let pk2 = ml_dsa_44::PublicKey::try_from_bytes(pk_recv)?;
+let pk2 = ml_dsa_44::PublicKey::try_from_bytes(&pk_recv)?;
 let v = pk2.verify(&msg_recv, &sig_recv, &[]); // Use the public key to verify the message signature
 assert!(v);
 
@@ -58,11 +58,12 @@ The Rust [Documentation][docs-link] lives under each **Module** corresponding to
 ## Notes
 
 * This crate is fully functional and corresponds to the final released FIPS 204 (August 13, 2024).
-* Constant-time: within one attempt, key generation and signing do not branch on secret data. Two
+* Constant-time: within one attempt, key generation and signing do not branch on secret data. Three
   steps use rejection sampling, so their number of iterations varies: sampling the secret vectors
-  (`ExpandS`), and the signing loop, which FIPS 204 restarts until a signature meets its bounds.
+  (`ExpandS`), expanding the challenge from the commitment hash (`SampleInBall`), and the signing
+  loop, which FIPS 204 restarts until a signature meets its bounds.
   Signing gives up with an error after 814 attempts (FIPS 204 Appendix C), which a valid key
-  reaches with probability about 2^−256 but a malformed private key can reach every time.
+  reaches with probability about 2^−256.
   Expanding the matrix Â from the seed ρ varies too, but ρ is public, carried in the public key.
   Checked by source review and by the [`dudect`][dudect-readme] measurements. The claim is at
   the source level: the compiler and CPU are trusted not to add secret-dependent timing (for
@@ -73,20 +74,42 @@ The Rust [Documentation][docs-link] lives under each **Module** corresponding to
   with debug assertions, whose range checks branch on the values they check. Verify uses only
   public data and makes no constant-time claim.
 * FIPS 204 places specific requirements on randomness (section 3.6.1), hence the exposed `RNG`. RNG
-  integration uses **`rand_core` 0.6**: custom generators implement `CryptoRngCore` (`CryptoRng` +
-  `RngCore`), which this crate re-exports along with `RngError`. Key generation and signing call
-  `try_fill_bytes`, so handle its error or use the seed-based functions.
+  integration uses **`rand_core` 0.6**: custom generators implement `CryptoRng` and `RngCore`,
+  which this crate re-exports along with `RngError`, and so get `CryptoRngCore`, the bound on the
+  `_with_rng` functions. Key generation and signing call `try_fill_bytes`, so handle its error or
+  use the seed-based functions. A caller on a newer `rand` can use the seed-based functions too:
+  `keygen_from_seed` and `try_sign_with_seed` take 32 random bytes from any generator.
+* Keys: `try_from_bytes` takes the encoded key by reference to an array of exactly the right
+  length, so the call does not copy the caller's array, and `to_bytes` returns private-key bytes
+  in `Zeroizing`, which wipes them when dropped. Zeroization is best effort: the crate wipes the
+  secret buffers it uses, but copies the compiler makes when a value is moved (a key returned
+  from a function, a `Zeroizing` moved into `Ok(..)`) can remain on the stack, and the caller's
+  own copies are the caller's to wipe. In particular, a call that loads or generates a private
+  key, serializes it or derives its public key can leave a copy of it, or of parts of it, in
+  stack memory that is no longer in use, until later calls overwrite it. A caller that keeps the
+  `Result` of `try_from_bytes` and borrows the key from it, where `?` or `unwrap` would move the
+  key out, leaves no copy of its own. Where you can, store the 32-byte seed instead of the
+  private key and rebuild the key with `keygen_from_seed`: it is less to protect, and there is
+  no encoded key to parse. `try_from_bytes` rejects a private key whose parts do not agree: it
+  recomputes `t0` and `tr` from ρ, `s1` and `s2`.
+* `try_multipart_sign`, its `_with_rng` and `_with_seed` forms, and `multipart_verify` take a
+  message as a list of parts (`&[&[u8]]`) and hash them in order without joining them. The result
+  is the ordinary signature of the joined message; where one part ends and the next begins is not
+  signed.
+* Errors are static strings, written for people. Their wording is not part of the API and can
+  change in any release, so do not match on it.
 * The default features enable `default-rng` plus all three parameter sets. That OS RNG path is for
   hosted environments; it will **not** compile on bare-metal targets that lack a `getrandom`
   backend (for example `thumbv7em-none-eabi`). Embedded builds use `default-features = false`,
   the parameter-set feature they need, and the seed-based functions or `*_with_rng`, as in
   [`ct_cm4/`][ct_cm4-dir]:
-  `fips204 = { version = "0.5", default-features = false, features = ["ml-dsa-44"] }`.
+  `fips204 = { version = "0.6", default-features = false, features = ["ml-dsa-44"] }`.
 * `try_hash_sign` and `hash_verify` (HashML-DSA) take a precomputed digest and a DER-encoded OID
   (`pre_hash` lists the NIST CSOR encodings). The library does not hash the message. For a
   `pre_hash` OID the digest must have that function's output length (32 bytes for SHAKE128, 64
-  for SHAKE256), so passing the message by mistake is an error. Any other OID must be
-  DER-encoded and takes a digest of up to 1024 bytes.
+  for SHAKE256), so passing the message by mistake is an error, unless it has that length. Any
+  other OID must be DER-encoded (only its tag and length are checked) and takes a digest of 1 to
+  1024 bytes.
 * Test vectors: the NIST ACVP keyGen, sigGen and sigVer vectors (including HashML-DSA and private
   keys given as seeds), the C2SP Wycheproof ML-DSA vectors and the CCTV accumulated tests run in
   the test suite, and the C and Python bindings apply the ACVP files through the C ABI. The vector

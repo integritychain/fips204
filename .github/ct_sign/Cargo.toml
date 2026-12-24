@@ -1,0 +1,14 @@
+# Built only by the `ct_guard` CI job. Signing is generic over the RNG, so the crate's own build holds
+# no compiled copy of it; this one does.
+[package]
+name = "ct_sign"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+
+[dependencies]
+fips204 = { path = "../..", default-features = false, features = ["ml-dsa-44", "ml-dsa-65", "ml-dsa-87"] }
+
+
+[workspace]

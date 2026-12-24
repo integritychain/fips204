@@ -193,16 +193,13 @@ pub(crate) fn bit_pack(w: &R, a: i32, b: i32, bytes_out: &mut [u8]) {
 /// Reverses the procedure `SimpleBitPack()`.
 ///
 /// Used in Algorithm 23 `pkDecode()` function which does take untrusted input via
-/// deserialization (and `verify_start()`).
+/// deserialization.
 ///
 /// **Input**:  `b ∈ N` and a byte string `v` of length 32·bitlen(b).
 ///             Security parameter `b` must be positive and have a bit length of less than 20.<br>
 /// **Output**: A polynomial `w ∈ R`, with coefficients in `[0, 2^c−1]`, where `c = bitlen(b)`.
 ///             When `b + 1` is a power of 2, the coefficients are in `[0, b]`.
-///
-/// # Errors
-/// Never returns an error; see `bit_unpack()`.
-pub(crate) fn simple_bit_unpack(v: &[u8], b: i32) -> Result<R, &'static str> {
+pub(crate) fn simple_bit_unpack(v: &[u8], b: i32, w_out: &mut R) {
     debug_assert!((1..(1024 * 1024)).contains(&b), "Alg 18: b out of range");
     debug_assert_eq!(v.len(), 32 * bit_length(b), "Alg 18: bad output size");
 
@@ -214,8 +211,7 @@ pub(crate) fn simple_bit_unpack(v: &[u8], b: i32) -> Result<R, &'static str> {
     // 6: return 𝑤
 
     // Delegated to `bit_unpack()` with lower range set to zero (identical functionality)
-    let w_out = bit_unpack(v, 0, b).map_err(|_| "Alg 18: w out of range")?;
-    Ok(w_out)
+    bit_unpack(v, 0, b, w_out);
 }
 
 
@@ -228,19 +224,9 @@ pub(crate) fn simple_bit_unpack(v: &[u8], b: i32) -> Result<R, &'static str> {
 /// **Output**: A polynomial `w ∈ R`, with coefficients in `[b − 2^c + 1, b]`, where `c = bitlen(a + b)`. <br>
 ///             When `a + b + 1` is a power of 2, the coefficients are in `[−a, b]`.
 ///
-/// # Errors
-/// Never returns an error.
-#[allow(clippy::unnecessary_wraps)] // the callers take a `Result`
-pub(crate) fn bit_unpack(v: &[u8], a: i32, b: i32) -> Result<R, &'static str> {
-    let mut w_out = R0;
-    bit_unpack_into(v, a, b, &mut w_out);
-    Ok(w_out)
-}
-
-
-/// As `bit_unpack()`, with the output written in place; see `ntt_into()`.
+/// The output can be secret, and is written in place; see `ntt_into()`.
 #[inline(never)]
-pub(crate) fn bit_unpack_into(v: &[u8], a: i32, b: i32, w_out: &mut R) {
+pub(crate) fn bit_unpack(v: &[u8], a: i32, b: i32, w_out: &mut R) {
     debug_assert!((0..(1024 * 1024)).contains(&a), "Alg 19: a out of range");
     debug_assert!((1..(1024 * 1024)).contains(&b), "Alg 19: b out of range");
     debug_assert_eq!(v.len(), 32 * bit_length(a + b), "Alg 19: bad output size");
@@ -512,7 +498,8 @@ mod tests {
         // Round trip for 32 * 6(bitlen) bytes
         let mut random_bytes = [0u8; 32 * 6];
         rand::thread_rng().fill_bytes(&mut random_bytes);
-        let r = simple_bit_unpack(&random_bytes, (1 << 6) - 1).unwrap();
+        let mut r = R0;
+        simple_bit_unpack(&random_bytes, (1 << 6) - 1, &mut r);
         let mut res = [0u8; 32 * 6];
         simple_bit_pack(&r, (1 << 6) - 1, &mut res);
         assert_eq!(random_bytes, res);
@@ -525,8 +512,7 @@ mod tests {
         // wrong size of bytes
         let mut random_bytes = [0u8; 32 * 7];
         rand::thread_rng().fill_bytes(&mut random_bytes);
-        let res = simple_bit_unpack(&random_bytes, (1 << 6) - 1);
-        assert!(res.is_err());
+        simple_bit_unpack(&random_bytes, (1 << 6) - 1, &mut R0.clone());
     }
 
     #[test]
@@ -536,8 +522,7 @@ mod tests {
         // wrong size of bytes
         let mut random_bytes = [0u8; 32 * 7];
         rand::thread_rng().fill_bytes(&mut random_bytes);
-        let res = bit_unpack(&random_bytes, 0, (1 << 6) - 1);
-        assert!(res.is_err());
+        bit_unpack(&random_bytes, 0, (1 << 6) - 1, &mut R0.clone());
     }
 
     #[test]
@@ -650,7 +635,7 @@ mod tests {
     #[should_panic(expected = "Alg 18: b out of range")]
     fn test_simple_bit_unpack_b_range() {
         let bytes = [0u8; 32];
-        let _unused = simple_bit_unpack(&bytes, 0); // b must be positive
+        simple_bit_unpack(&bytes, 0, &mut R0.clone()); // b must be positive
     }
 
     #[cfg(debug_assertions)]
@@ -658,7 +643,7 @@ mod tests {
     #[should_panic(expected = "Alg 18: bad output size")]
     fn test_simple_bit_unpack_input_size() {
         let bytes = [0u8; 65]; // Wrong input size
-        let _unused = simple_bit_unpack(&bytes, 2);
+        simple_bit_unpack(&bytes, 2, &mut R0.clone());
     }
 
     #[cfg(debug_assertions)]

@@ -26,7 +26,7 @@ macro_rules! accumulated {
                 let (pk, sk) = $pc::KG::keygen_from_seed(&xi);
                 let sig = sk.try_sign_with_seed(&[0u8; 32], b"", b"").unwrap();
                 assert!(pk.verify(b"", &sig, b""));
-                acc.update(&pk.into_bytes());
+                acc.update(&pk.to_bytes());
                 acc.update(&sig);
             }
             let mut out = [0u8; 32];

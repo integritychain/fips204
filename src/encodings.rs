@@ -11,7 +11,8 @@ use crate::{D, Q};
 /// # Algorithm 22: `pkEncode(ρ,t1)` on page 33.
 /// Encodes a public key for ML-DSA into a byte string.
 ///
-/// This is only used in `ml_dsa::key_gen()` and does not involve untrusted input.
+/// Used in `ml_dsa::key_gen_internal()`, `ml_dsa::expand_private()` and `PublicKey::to_bytes()`. In
+/// each of them `t1` is in range, also when the key was untrusted input.
 ///
 /// **Input**:  `ρ ∈ B^{32}`, `t1 ∈ R^k` with coefficients in `[0, 2^{bitlen(q−1)−d}-1]`. <br>
 /// **Output**: Public key `pk ∈ B^{32+32·k·(bitlen(q−1)−d)}`.
@@ -42,17 +43,13 @@ pub(crate) fn pk_encode<const K: usize, const PK_LEN: usize>(
 /// # Algorithm 23: `pkDecode(pk)` on page 33.
 /// Reverses the procedure pkEncode.
 ///
-/// Used in `verify_start()` and deserialization with untrusted input. Every input of the right
-/// length decodes.
+/// Used in `ml_dsa::expand_public()` with untrusted input. Every input of the right length decodes.
 ///
 /// **Input**:  Public key `pk ∈ B^{32+32·k·(bitlen(q−1)−d)}`. <br>
 /// **Output**: `ρ ∈ B^{32}`, `t1 ∈ R^k` with coefficients in `[0, 2^{bitlen(q−1)−d}−1]`).
-///
-/// # Errors
-/// Never returns an error; it passes on the `Result` of `simple_bit_unpack()`.
 pub(crate) fn pk_decode<const K: usize, const PK_LEN: usize>(
     pk: &[u8; PK_LEN],
-) -> Result<(&[u8; 32], [R; K]), &'static str> {
+) -> (&[u8; 32], [R; K]) {
     const BLQD: usize = bit_length(Q - 1) - D as usize;
     debug_assert_eq!(pk.len(), 32 + 32 * K * BLQD, "Alg 23: incorrect pk length");
     debug_assert_eq!(PK_LEN, 32 + 32 * K * BLQD, "Alg 23: bad pk/config size");
@@ -61,12 +58,12 @@ pub(crate) fn pk_decode<const K: usize, const PK_LEN: usize>(
     let rho = <&[u8; 32]>::try_from(&pk[0..32]).expect("Alg 23: try_from fail");
 
     // 2: for i from 0 to k − 1 do
-    let mut t1 = [R0; K]; // cannot use `?` inside a closure
+    let mut t1 = [R0; K];
     for i in 0..K {
         //
         // 3: t1[i] ← SimpleBitUnpack(zi, 2^{bitlen(q−1)−d} − 1))    ▷ This is always in the correct range
-        t1[i] =
-            simple_bit_unpack(&pk[32 + 32 * i * BLQD..32 + 32 * (i + 1) * BLQD], (1 << BLQD) - 1)?;
+        let z = &pk[32 + 32 * i * BLQD..32 + 32 * (i + 1) * BLQD];
+        simple_bit_unpack(z, (1 << BLQD) - 1, &mut t1[i]);
         //
         // 4: end for
     }
@@ -74,14 +71,14 @@ pub(crate) fn pk_decode<const K: usize, const PK_LEN: usize>(
     debug_assert!(t1.iter().all(|t| is_in_range(t, 0, (1 << BLQD) - 1)), "Alg 23: t1 out of range");
 
     // 5: return (ρ, t1)
-    Ok((rho, t1))
+    (rho, t1)
 }
 
 
 /// # Algorithm 24: `skEncode(ρ,K,tr,s1,s2,t0)` on page 34.
 /// Encodes a secret key for ML-DSA into a byte string.
 ///
-/// This is only used in `ml_dsa::key_gen()` and does not involve untrusted input.
+/// This is only used in `PrivateKey::to_bytes()`.
 ///
 /// **Input**: `ρ ∈ B^{32}`, `K ∈ B^{32}`, `tr ∈ B^{64}`,
 ///            `s_1 ∈ R^l` with coefficients in `[−η, η]`,
@@ -89,9 +86,12 @@ pub(crate) fn pk_decode<const K: usize, const PK_LEN: usize>(
 ///            `t_0 ∈ R^k` with coefficients in `[−2^{d-1}+1, 2^{d-1}]`.
 ///             Security parameter `η` (eta) must be either 2 or 4.<br>
 /// **Output**: Private key, `sk ∈ B^{32+32+64+32·((k+ℓ)·bitlen(2·η)+d·k)}`
+// The key is written into the caller's buffer, so that no second copy of it is left behind.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn sk_encode<const K: usize, const L: usize, const SK_LEN: usize>(
-    eta: i32, rho: &[u8; 32], k: &[u8; 32], tr: &[u8; 64], s_1: &[R; L], s_2: &[R; K], t_0: &[R; K],
-) -> [u8; SK_LEN] {
+    eta: i32, rho: &[u8; 32], k: &[u8; 32], tr: &[u8; 64], s_1: &[R; L], s_2: &[R; K],
+    t_0: &[R; K], sk: &mut [u8; SK_LEN],
+) {
     let top = 1 << (D - 1);
     debug_assert!((eta == 2) || (eta == 4), "Alg 24: incorrect eta");
     debug_assert!(s_1.iter().all(|x| is_in_range(x, eta, eta)), "Alg 24: s1 out of range");
@@ -102,8 +102,6 @@ pub(crate) fn sk_encode<const K: usize, const L: usize, const SK_LEN: usize>(
         128 + 32 * ((K + L) * bit_length(2 * eta) + D as usize * K),
         "Alg 24: bad sk/config size"
     );
-
-    let mut sk = [0u8; SK_LEN];
 
     // 1: sk ← rho || 𝐾 || tr
     sk[0..32].copy_from_slice(rho);
@@ -145,27 +143,27 @@ pub(crate) fn sk_encode<const K: usize, const L: usize, const SK_LEN: usize>(
     // ...just make sure we really hit the end of the sk slice
     debug_assert_eq!(start + K * step, sk.len(), "Alg 24: length miscalc");
 
-    // 11: return sk
-    sk
+    // 11: return sk (written in place)
 }
 
 
 /// # Algorithm 25: `skDecode(sk)` on page 34.
 /// Reverses the procedure in `skEncode()`.
 ///
-/// Used in `sign_start()` and deserialization with untrusted input.
+/// Used in `ml_dsa::expand_private()` with untrusted input.
 ///
 /// **Input**:  Private key, `sk ∈ B^{32+32+64+32·((ℓ+k)·bitlen(2η)+d·k)}`
 ///             Security parameter `η` (eta) must be either 2 or 4.<br>
 /// **Output**: `ρ ∈ B^{32}`, `K ∈ B^{32}`, `tr ∈ B^{64}`,
-///             `s_1 ∈ R^ℓ`, `s_2 ∈ R^k`, `t_0 ∈ R^k` with coefficients in `[−2^{d−1}+1, 2^{d−1}]`.
+///             `s_1 ∈ R^ℓ`, `s_2 ∈ R^k`, `t_0 ∈ R^k` with coefficients in `[−2^{d−1}+1, 2^{d−1}]`,
+///             written in place; see `ntt_into()`.
 ///
 /// # Errors
 /// Returns an error when an `s_1` or `s_2` coefficient is outside `[−η, η]`. <br>
 #[allow(clippy::type_complexity)]
-pub(crate) fn sk_decode<const K: usize, const L: usize, const SK_LEN: usize>(
-    eta: i32, sk: &[u8; SK_LEN],
-) -> Result<(&[u8; 32], &[u8; 32], &[u8; 64], [R; L], [R; K], [R; K]), &'static str> {
+pub(crate) fn sk_decode<'a, const K: usize, const L: usize, const SK_LEN: usize>(
+    eta: i32, sk: &'a [u8; SK_LEN], s_1: &mut [R; L], s_2: &mut [R; K], t_0: &mut [R; K],
+) -> Result<(&'a [u8; 32], &'a [u8; 32], &'a [u8; 64]), &'static str> {
     const TOP: i32 = 1 << (D - 1);
     debug_assert!((eta == 2) || (eta == 4), "Alg 25: incorrect eta");
     debug_assert_eq!(
@@ -173,7 +171,6 @@ pub(crate) fn sk_decode<const K: usize, const L: usize, const SK_LEN: usize>(
         128 + 32 * ((K + L) * bit_length(2 * eta) + D as usize * K),
         "Alg 25: bad sk/config size"
     );
-    let (mut s_1, mut s_2, mut t_0) = ([R0; L], [R0; K], [R0; K]);
 
     // 1: (rho, 𝐾, tr, 𝑦0 , … , 𝑦ℓ−1 , 𝑧0 , … , 𝑧𝑘−1 , 𝑤0 , … , 𝑤𝑘−1 ) ∈
     //    B^32 × B^32 × B^64 × B^{32·bitlen(2η)}^l × B^{32·bitlen(2η)}^k × B^{32d}^k ← sk
@@ -188,7 +185,7 @@ pub(crate) fn sk_decode<const K: usize, const L: usize, const SK_LEN: usize>(
     for i in 0..L {
         //
         // 3: s1[i] ← BitUnpack(yi, η, η)   ▷ This may lie outside [−η, η], if input is malformed
-        s_1[i] = bit_unpack(&sk[start + i * step..start + (i + 1) * step], eta, eta)?;
+        bit_unpack(&sk[start + i * step..start + (i + 1) * step], eta, eta, &mut s_1[i]);
 
         // 4: end for
     }
@@ -198,7 +195,7 @@ pub(crate) fn sk_decode<const K: usize, const L: usize, const SK_LEN: usize>(
     for i in 0..K {
         //
         // 6: s2[i] ← BitUnpack(zi, η, η) ▷ This may lie outside [−η, η], if input is malformed
-        s_2[i] = bit_unpack(&sk[start + i * step..start + (i + 1) * step], eta, eta)?;
+        bit_unpack(&sk[start + i * step..start + (i + 1) * step], eta, eta, &mut s_2[i]);
 
         // 7: end for
     }
@@ -218,7 +215,7 @@ pub(crate) fn sk_decode<const K: usize, const L: usize, const SK_LEN: usize>(
     for i in 0..K {
         //
         // 9: t0[i] ← BitUnpack(wi, −2^{d−1} - 1, 2^{d−1})   ▷ This is always in the correct range
-        t_0[i] = bit_unpack(&sk[start + i * step..start + (i + 1) * step], TOP - 1, TOP)?;
+        bit_unpack(&sk[start + i * step..start + (i + 1) * step], TOP - 1, TOP, &mut t_0[i]);
 
         // 10: end for
     }
@@ -227,14 +224,14 @@ pub(crate) fn sk_decode<const K: usize, const L: usize, const SK_LEN: usize>(
     debug_assert_eq!(start + K * step, sk.len(), "Alg 25: length miscalc");
 
     // 11: return (pho, 𝐾, tr, s1, s2, t0 )
-    Ok((rho, k, tr, s_1, s_2, t_0))
+    Ok((rho, k, tr))
 }
 
 
 /// # Algorithm 26: `sigEncode(c_tilde,z,h)` on page 35.
 /// Encodes a signature into a byte string.
 ///
-/// This is only used in `ml_dsa::sign_finish()` and is not exposed to untrusted input.
+/// This is only used in `ml_dsa::sign_internal()` and is not exposed to untrusted input.
 /// The `CTEST` generic is passed through to the `hint_bit_pack()` leaf function
 /// such that this logic becomes constant-time.
 ///
@@ -290,7 +287,7 @@ pub(crate) fn sig_encode<
 /// # Algorithm 27: `sigDecode(σ)` on page 35.
 /// Reverses the procedure `sigEncode()`.
 ///
-/// Used in `verify_finish()` with untrusted input.
+/// Used in `ml_dsa::verify_internal()` with untrusted input.
 ///
 /// **Input**:  Signature, `σ ∈ B^{λ/4+ℓ·32·(1+bitlen(γ_1-1))+ω+k` <br>
 /// **Output**: `c_tilde ∈ B^{λ/4}`,
@@ -326,7 +323,7 @@ pub(crate) fn sig_decode<
     for i in 0..L {
         //
         // 3: z[i] ← BitUnpack(xi, γ1 − 1, γ1)    ▷ This is always in the correct range, as γ1 is a power of 2
-        z[i] = bit_unpack(&sigma[start + i * step..start + (i + 1) * step], gamma1 - 1, gamma1)?;
+        bit_unpack(&sigma[start + i * step..start + (i + 1) * step], gamma1 - 1, gamma1, &mut z[i]);
 
         // 4: end for
     }
@@ -342,7 +339,7 @@ pub(crate) fn sig_decode<
 /// # Algorithm 28: `w1Encode(w1)` on page 35.
 /// Encodes a polynomial vector `w1` into a bit string.
 ///
-/// Used in `ml_dsa::sign_finish()` and `ml_dsa::verify_finish()`, and not exposed to untrusted input.
+/// Used in `ml_dsa::sign_internal()` and `ml_dsa::verify_internal()`, and not exposed to untrusted input.
 ///
 /// **Input**: `w1 ∈ R^k` with coefficients in `[0, (q − 1)/(2γ_2) − 1]`.
 /// **Output**: A bit string representation, `w1_tilde ∈ {0,1}^{32·k·bitlen((q-1)/(2γ2)−1)}`.
@@ -383,7 +380,7 @@ mod tests {
         random_pk.fill_with(rand::random);
         //let mut rho = [0u8; 32];
         //let mut t1 = [[0i32; 256]; 4];
-        let (rho, t1) = pk_decode::<4, 1312>(&random_pk).unwrap();
+        let (rho, t1) = pk_decode::<4, 1312>(&random_pk);
         //let mut res = [0u8; 1312];
         let res = pk_encode::<4, 1312>(rho, &t1);
         assert_eq!(&random_pk[..], res);
@@ -396,7 +393,7 @@ mod tests {
         random_pk.fill_with(rand::random);
         //let mut rho = [0u8; 32];
         //let mut t1 = [[0i32; 256]; 6];
-        let (rho, t1) = pk_decode::<6, 1952>(&random_pk).unwrap();
+        let (rho, t1) = pk_decode::<6, 1952>(&random_pk);
         //let mut res = [0u8; 1952];
         let res = pk_encode::<6, 1952>(rho, &t1);
         assert_eq!(random_pk, res);
@@ -409,7 +406,7 @@ mod tests {
         random_pk.fill_with(rand::random);
         //let mut rho = [0u8; 32];
         //let mut t1 = [[0i32; 256]; 8];
-        let (rho, t1) = pk_decode::<8, 2592>(&random_pk).unwrap();
+        let (rho, t1) = pk_decode::<8, 2592>(&random_pk);
         //let mut res = [0u8; 2592];
         let res = pk_encode::<8, 2592>(rho, &t1);
         assert_eq!(random_pk, res);
@@ -433,11 +430,12 @@ mod tests {
         let s1 = [get_vec(2), get_vec(2), get_vec(2), get_vec(2)];
         let s2 = [get_vec(2), get_vec(2), get_vec(2), get_vec(2)];
         let t0 = [get_vec(1 << 11), get_vec(1 << 11), get_vec(1 << 11), get_vec(1 << 11)];
-        //let mut sk = [0u8; 2560];
-        let sk = sk_encode::<4, 4, 2560>(2, &rho, &k, &tr, &s1, &s2, &t0);
-        let res = sk_decode::<4, 4, 2560>(2, &sk);
+        let mut sk = [0u8; 2560];
+        sk_encode::<4, 4, 2560>(2, &rho, &k, &tr, &s1, &s2, &t0, &mut sk);
+        let (mut s1_test, mut s2_test, mut t0_test) = ([R0; 4], [R0; 4], [R0; 4]);
+        let res = sk_decode::<4, 4, 2560>(2, &sk, &mut s1_test, &mut s2_test, &mut t0_test);
         assert!(res.is_ok());
-        let (rho_test, k_test, tr_test, s1_test, s2_test, t0_test) = res.unwrap();
+        let (rho_test, k_test, tr_test) = res.unwrap();
 
         assert!(
             (rho == *rho_test)

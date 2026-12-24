@@ -22,11 +22,6 @@
 #![doc = include_str!("../README.md")]
 
 
-// TODO Roadmap
-//  1. Always more testing...
-//  2. Performance optimizations
-
-
 // Implements FIPS 204 Module-Lattice-Based Digital Signature Standard.
 // See <https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.204.pdf>
 
@@ -106,6 +101,11 @@
 /// have to worry about using the exact correct version of `rand_core`.
 pub use rand_core::{CryptoRng, Error as RngError, RngCore};
 
+/// The wrapper that [`traits::SerDes::to_bytes`] returns around the bytes of a private key. It
+/// dereferences to the byte array and wipes it when dropped. It is re-exported so that the return
+/// type can be named without a dependency on `zeroize`.
+pub use zeroize::Zeroizing;
+
 mod conversion;
 mod encodings;
 mod hashing;
@@ -127,7 +127,8 @@ const MAX_PREHASH_LEN: usize = 1024;
 /// must be a DER-encoded OID (tag 0x06, short-form length, content), so that 𝑀′ fixes where the
 /// OID ends and the digest begins. For an OID in [`pre_hash`], `hash` must be exactly as long as
 /// that function's output: the library does not hash, so this catches a message passed where its
-/// digest belongs. Any other OID takes a digest of up to 1024 bytes.
+/// digest belongs. Any other OID takes a digest of 1 to 1024 bytes; of the OID itself only the tag
+/// and length are checked.
 fn check_pre_hash(hash: &[u8], hash_oid: &[u8]) -> Result<(), &'static str> {
     helpers::ensure!(!hash_oid.is_empty(), "HashML-DSA.Sign: OID is empty");
     helpers::ensure!(
@@ -146,6 +147,8 @@ fn check_pre_hash(hash: &[u8], hash_oid: &[u8]) -> Result<(), &'static str> {
             hash.len() == len,
             "HashML-DSA.Sign: digest length does not match the OID"
         );
+    } else {
+        helpers::ensure!(!hash.is_empty(), "HashML-DSA.Sign: digest is empty");
     }
     Ok(())
 }
@@ -182,19 +185,28 @@ macro_rules! functionality {
 
 
         /// Private key specific to the target security parameter set that contains
-        /// precomputed elements which improves signature performance.
+        /// precomputed elements which improve signature performance.
         ///
-        /// Implements the [`crate::traits::Signer`] and [`crate::traits::SerDes`] traits.
+        /// Implements the [`crate::traits::Signer`] and [`crate::traits::SerDes`] traits, and `Clone`,
+        /// `Zeroize` and `ZeroizeOnDrop`: a key is wiped when it is dropped, and so is each clone. It
+        /// has no `Debug` and no `==`.
         // Note: #[derive(Zeroize, ZeroizeOnDrop)] is implemented on the underlying struct.
         pub type PrivateKey = crate::types::PrivateKey<K, L>;
 
 
         /// Public key specific to the target security parameter set that contains
-        /// precomputed elements which improves verification performance.
+        /// precomputed elements which improve verification performance.
         ///
-        /// Implements the [`crate::traits::Verifier`] and [`crate::traits::SerDes`] traits.
-        // Note: #[derive(Zeroize, ZeroizeOnDrop)] is implemented on the underlying struct.
+        /// Implements the [`crate::traits::Verifier`] and [`crate::traits::SerDes`] traits, and `Clone`,
+        /// `Debug` (showing ρ only), `PartialEq` and `Eq`. It does not implement `Zeroize`: in a struct
+        /// that derives `Zeroize` or `ZeroizeOnDrop`, mark the field `#[zeroize(skip)]`.
         pub type PublicKey = crate::types::PublicKey<K, L>;
+
+
+        // The traits are sealed; see traits.rs
+        impl crate::traits::sealed::Sealed for KG {}
+        impl crate::traits::sealed::Sealed for PrivateKey {}
+        impl crate::traits::sealed::Sealed for PublicKey {}
 
 
         // Note: (public) Signature is just a vanilla fixed-size byte array
@@ -227,7 +239,7 @@ macro_rules! functionality {
         ///
         /// // Generate key pair and signature
         /// let (pk1, sk) = ml_dsa_44::try_keygen()?;  // Generate both public and secret keys
-        /// let sig1 = sk.try_sign(&message, &[0])?;  // Use the secret key to generate a message signature
+        /// let sig1 = sk.try_sign(&message, &[])?;  // Use the secret key to generate a message signature
         /// # }
         /// # Ok(())}
         /// ```
@@ -262,11 +274,13 @@ macro_rules! functionality {
         ///
         /// // Generate key pair and signature
         /// let (pk1, sk) = ml_dsa_44::try_keygen_with_rng(&mut rng)?;  // Generate both public and secret keys
-        /// let sig1 = sk.try_sign_with_rng(&mut rng, &message, &[0])?;  // Use the secret key to generate a message signature
+        /// let sig1 = sk.try_sign_with_rng(&mut rng, &message, &[])?;  // Use the secret key to generate a message signature
         /// # }
         /// # Ok(())}
         /// ```
-        pub fn try_keygen_with_rng(rng: &mut impl CryptoRngCore) -> Result<(PublicKey, PrivateKey), &'static str> {
+        pub fn try_keygen_with_rng(
+            rng: &mut impl CryptoRngCore,
+        ) -> Result<(PublicKey, PrivateKey), &'static str> {
             KG::try_keygen_with_rng(rng)
         }
 
@@ -277,14 +291,16 @@ macro_rules! functionality {
 
 
             /// # Algorithm 1 in `KeyGen` trait
-            fn try_keygen_with_rng(rng: &mut impl CryptoRngCore) -> Result<(PublicKey, PrivateKey), &'static str> {
-                let (pk, sk) = ml_dsa::key_gen::<CTEST, K, L, PK_LEN, SK_LEN>(rng, ETA)?;
+            fn try_keygen_with_rng(
+                rng: &mut impl CryptoRngCore,
+            ) -> Result<(PublicKey, PrivateKey), &'static str> {
+                let (pk, sk) = ml_dsa::key_gen::<CTEST, K, L, PK_LEN>(rng, ETA)?;
                 Ok((pk, sk))
             }
 
             /// # Algorithm 1 in `KeyGen` trait
             fn keygen_from_seed(xi: &[u8; 32]) -> (Self::PublicKey, Self::PrivateKey) {
-                let (pk, sk) = ml_dsa::key_gen_internal::<CTEST, K, L, PK_LEN, SK_LEN>(ETA, xi);
+                let (pk, sk) = ml_dsa::key_gen_internal::<CTEST, K, L, PK_LEN>(ETA, xi);
                 (pk, sk)
             }
         }
@@ -298,15 +314,15 @@ macro_rules! functionality {
             /// Generates an ML-DSA signature.
             ///
             /// **Input**:  Implemented on private key struct,
-            ///             message `𝑀 ∈ {0, 1}∗`,
+            ///             message `𝑀 ∈ {0, 1}∗`, in any number of parts,
             ///             context string `ctx` (a byte string of 255 or fewer bytes). <br>
             /// **Output**: Signature `𝜎 ∈ 𝔹𝜆/4+ℓ⋅32⋅(1+bitlen (𝛾1−1))+𝜔+𝑘`.
             ///
             /// # Errors
             /// Returns an error when the random number generator fails, the context is too long,
             /// or signing exceeds its attempt limit.
-            fn try_sign_with_rng(
-                &self, rng: &mut impl CryptoRngCore, message: &[u8], ctx: &[u8],
+            fn try_multipart_sign_with_rng(
+                &self, rng: &mut impl CryptoRngCore, message: &[&[u8]], ctx: &[u8],
             ) -> Result<Self::Signature, &'static str> {
                 // 1: if |ctx| > 255 then
                 // 2:   return false
@@ -321,17 +337,19 @@ macro_rules! functionality {
                 // 8: end if
                 // rnd is wiped when it goes out of scope (FIPS 204 §3.6.3)
                 let mut rnd = zeroize::Zeroizing::new([0u8; 32]);
-                rng.try_fill_bytes(&mut rnd[..]).map_err(|_| "ML-DSA.Sign: random number generator failed")?;
+                rng.try_fill_bytes(&mut rnd[..])
+                    .map_err(|_| "ML-DSA.Sign: random number generator failed")?;
 
                 // 9:  (blank line in spec)
 
                 // 10: 𝑀 ′ ← BytesToBits(IntegerToBytes(0, 1) ∥ IntegerToBytes(|𝑐𝑡𝑥|, 1) ∥ 𝑐𝑡𝑥) ∥ 𝑀
                 // Note: step 6 of sign_internal() is done here, as µ ← H(BytesToBits(tr)||𝑀′, 64)
-                let mu = ml_dsa::mu(&[&self.tr, &[0u8], &[ctx.len().to_le_bytes()[0]], ctx, message]);
+                let mu =
+                    ml_dsa::mu(&[&self.tr, &[0u8], &[ctx.len().to_le_bytes()[0]], ctx], message);
 
                 // 11: 𝜎 ← ML-DSA.Sign_internal(𝑠𝑘, 𝑀 ′ , 𝑟𝑛𝑑)
-                let sig = ml_dsa::sign_internal::<CTEST, K, L, LAMBDA_DIV4, SIG_LEN, SK_LEN, W1_LEN>(
-                    BETA, GAMMA1, GAMMA2, OMEGA, TAU, &self, &mu, &rnd
+                let sig = ml_dsa::sign_internal::<CTEST, K, L, LAMBDA_DIV4, SIG_LEN, W1_LEN>(
+                    BETA, GAMMA1, GAMMA2, OMEGA, TAU, &self, &mu, &rnd,
                 )?;
 
                 // 12: return 𝜎
@@ -350,8 +368,8 @@ macro_rules! functionality {
             ///
             /// # Errors
             /// Returns an error when the random number generator fails, the context is too long,
-            /// the OID is not DER encoded, the digest length does not match a [`pre_hash`] OID
-            /// or exceeds 1024 bytes, or signing exceeds its attempt limit.
+            /// the OID is not DER encoded, the digest length does not match a [`crate::pre_hash`] OID
+            /// or is empty or exceeds 1024 bytes, or signing exceeds its attempt limit.
             fn try_hash_sign_with_rng(
                 &self, rng: &mut impl CryptoRngCore, hash: &[u8], ctx: &[u8], hash_oid: &[u8],
             ) -> Result<Self::Signature, &'static str> {
@@ -370,18 +388,22 @@ macro_rules! functionality {
                 // 8: end if
                 // rnd is wiped when it goes out of scope (FIPS 204 §3.6.3)
                 let mut rnd = zeroize::Zeroizing::new([0u8; 32]);
-                rng.try_fill_bytes(&mut rnd[..]).map_err(|_| "HashML-DSA.Sign: random number generator failed")?;
+                rng.try_fill_bytes(&mut rnd[..])
+                    .map_err(|_| "HashML-DSA.Sign: random number generator failed")?;
 
                 // 9:  (blank line in spec)
                 // steps 10-22 are performed outside of this module
 
                 // 23: 𝑀 ′ ← BytesToBits(IntegerToBytes(1, 1) ∥ IntegerToBytes(|𝑐𝑡𝑥|, 1) ∥ 𝑐𝑡𝑥 ∥ OID ∥ PH𝑀 )
                 // Note: step 6 of sign_internal() is done here, as µ ← H(BytesToBits(tr)||𝑀′, 64)
-                let mu = ml_dsa::mu(&[&self.tr, &[1u8], &[ctx.len().to_le_bytes()[0]], ctx, hash_oid, hash]);
+                let mu = ml_dsa::mu(
+                    &[&self.tr, &[1u8], &[ctx.len().to_le_bytes()[0]], ctx, hash_oid, hash],
+                    &[],
+                );
 
                 // 24: 𝜎 ← ML-DSA.Sign_internal(𝑠𝑘, 𝑀 ′ , 𝑟𝑛𝑑)
-                let sig = ml_dsa::sign_internal::<CTEST, K, L, LAMBDA_DIV4, SIG_LEN, SK_LEN, W1_LEN>(
-                    BETA, GAMMA1, GAMMA2, OMEGA, TAU, &self, &mu, &rnd
+                let sig = ml_dsa::sign_internal::<CTEST, K, L, LAMBDA_DIV4, SIG_LEN, W1_LEN>(
+                    BETA, GAMMA1, GAMMA2, OMEGA, TAU, &self, &mu, &rnd,
                 )?;
 
                 // 25: return 𝜎
@@ -390,9 +412,7 @@ macro_rules! functionality {
 
 
             // Documented in traits.rs
-            fn get_public_key(&self) -> Self::PublicKey {
-                ml_dsa::private_to_public_key(&self)
-            }
+            fn get_public_key(&self) -> Self::PublicKey { ml_dsa::private_to_public_key(&self) }
         }
 
 
@@ -403,11 +423,13 @@ macro_rules! functionality {
             /// Verifies a signature 𝜎 for a message 𝑀.
             ///
             /// **Input**:  Implemented on public key struct,
-            ///             message `𝑀 ∈ {0, 1}∗`,
+            ///             message `𝑀 ∈ {0, 1}∗`, in any number of parts,
             ///             signature `𝜎 ∈ 𝔹^{𝜆/4+ℓ⋅32⋅(1+bitlen(𝛾1−1))+𝜔+𝑘}`,
             ///             context string `ctx` (a byte string of 255 or fewer bytes). <br>
             /// **Output**: Boolean.
-            fn verify(&self, message: &[u8], sig: &Self::Signature, ctx: &[u8]) -> bool {
+            fn multipart_verify(
+                &self, message: &[&[u8]], sig: &Self::Signature, ctx: &[u8],
+            ) -> bool {
                 // 1: if |ctx| > 255 then
                 // 2:   return ⊥    ▷ return an error indication if the context string is too long
                 // 3: end if
@@ -419,11 +441,12 @@ macro_rules! functionality {
 
                 // 5: 𝑀′ ← BytesToBits(IntegerToBytes(0, 1) ∥ IntegerToBytes(|ctx|, 1) ∥ ctx) ∥ 𝑀
                 // Note: step 7 of verify_internal() is done here, as µ ← H(BytesToBits(tr)||𝑀′, 64)
-                let mu = ml_dsa::mu(&[&self.tr, &[0u8], &[ctx.len().to_le_bytes()[0]], ctx, message]);
+                let mu =
+                    ml_dsa::mu(&[&self.tr, &[0u8], &[ctx.len().to_le_bytes()[0]], ctx], message);
 
                 // 6: return ML-DSA.Verify_internal(pk, 𝑀′, 𝜎)
-                ml_dsa::verify_internal::<CTEST, K, L, LAMBDA_DIV4, PK_LEN, SIG_LEN, W1_LEN>(
-                    BETA, GAMMA1, GAMMA2, OMEGA, TAU, &self, &mu, &sig
+                ml_dsa::verify_internal::<K, L, LAMBDA_DIV4, SIG_LEN, W1_LEN>(
+                    BETA, GAMMA1, GAMMA2, OMEGA, TAU, &self, &mu, &sig,
                 )
             }
 
@@ -436,7 +459,9 @@ macro_rules! functionality {
             ///             context string `ctx` (a byte string of 255 or fewer bytes),
             ///             a DER-encoded OID representing the pre-hash function `PH`. <br>
             /// **Output**: Boolean.
-            fn hash_verify(&self, hash: &[u8], sig: &Self::Signature, ctx: &[u8], hash_oid: &[u8]) -> bool {
+            fn hash_verify(
+                &self, hash: &[u8], sig: &Self::Signature, ctx: &[u8], hash_oid: &[u8],
+            ) -> bool {
                 // 1: if |ctx| > 255 then
                 // 2:   return ⊥    ▷ return an error indication if the context string is too long
                 // 3: end if
@@ -453,11 +478,14 @@ macro_rules! functionality {
 
                 // 18: 𝑀′ ← BytesToBits(IntegerToBytes(1, 1) ∥ IntegerToBytes(|ctx|, 1) ∥ ctx ∥ OID ∥ PH𝑀 )
                 // Note: step 7 of verify_internal() is done here, as µ ← H(BytesToBits(tr)||𝑀′, 64)
-                let mu = ml_dsa::mu(&[&self.tr, &[1u8], &[ctx.len().to_le_bytes()[0]], ctx, hash_oid, hash]);
+                let mu = ml_dsa::mu(
+                    &[&self.tr, &[1u8], &[ctx.len().to_le_bytes()[0]], ctx, hash_oid, hash],
+                    &[],
+                );
 
                 // 19: return ML-DSA.Verify_internal(𝑝𝑘, 𝑀′ , 𝜎)
-                ml_dsa::verify_internal::<CTEST, K, L, LAMBDA_DIV4, PK_LEN, SIG_LEN, W1_LEN>(
-                    BETA, GAMMA1, GAMMA2, OMEGA, TAU, &self, &mu, &sig
+                ml_dsa::verify_internal::<K, L, LAMBDA_DIV4, SIG_LEN, W1_LEN>(
+                    BETA, GAMMA1, GAMMA2, OMEGA, TAU, &self, &mu, &sig,
                 )
             }
         }
@@ -483,7 +511,7 @@ macro_rules! functionality {
                 &self, rng: &mut impl CryptoRngCore, m: &[u8], hedged: bool,
             ) -> Result<[u8; SIG_LEN], &'static str> {
                 // 6: µ ← H(BytesToBits(tr)||𝑀′, 64)
-                let mu = ml_dsa::mu(&[&self.tr, m]);
+                let mu = ml_dsa::mu(&[&self.tr, m], &[]);
                 #[allow(deprecated)]
                 self.sign_mu(rng, &mu, hedged)
             }
@@ -504,8 +532,8 @@ macro_rules! functionality {
                     rng.try_fill_bytes(&mut rnd[..])
                         .map_err(|_| "ML-DSA.Sign_internal: random number generator failed")?;
                 }
-                ml_dsa::sign_internal::<CTEST, K, L, LAMBDA_DIV4, SIG_LEN, SK_LEN, W1_LEN>(
-                    BETA, GAMMA1, GAMMA2, OMEGA, TAU, &self, mu, &rnd
+                ml_dsa::sign_internal::<CTEST, K, L, LAMBDA_DIV4, SIG_LEN, W1_LEN>(
+                    BETA, GAMMA1, GAMMA2, OMEGA, TAU, &self, mu, &rnd,
                 )
             }
         }
@@ -521,7 +549,7 @@ macro_rules! functionality {
             #[must_use]
             pub fn verify_internal(&self, m: &[u8], sig: &[u8; SIG_LEN]) -> bool {
                 // 7: µ ← H(BytesToBits(tr)||𝑀′, 64)
-                let mu = ml_dsa::mu(&[&self.tr, m]);
+                let mu = ml_dsa::mu(&[&self.tr, m], &[]);
                 #[allow(deprecated)]
                 self.verify_mu(&mu, sig)
             }
@@ -532,8 +560,8 @@ macro_rules! functionality {
             #[doc(hidden)]
             #[must_use]
             pub fn verify_mu(&self, mu: &[u8; 64], sig: &[u8; SIG_LEN]) -> bool {
-                ml_dsa::verify_internal::<CTEST, K, L, LAMBDA_DIV4, PK_LEN, SIG_LEN, W1_LEN>(
-                    BETA, GAMMA1, GAMMA2, OMEGA, TAU, &self, mu, sig
+                ml_dsa::verify_internal::<K, L, LAMBDA_DIV4, SIG_LEN, W1_LEN>(
+                    BETA, GAMMA1, GAMMA2, OMEGA, TAU, &self, mu, sig,
                 )
             }
         }
@@ -543,93 +571,103 @@ macro_rules! functionality {
 
         impl SerDes for PrivateKey {
             type ByteArray = [u8; SK_LEN];
+            type Bytes = crate::Zeroizing<[u8; SK_LEN]>;
 
 
-            fn try_from_bytes(sk: Self::ByteArray) -> Result<Self, &'static str> {
-                let esk = ml_dsa::expand_private::<K, L, SK_LEN>(ETA, &sk)?;
-                Ok(esk)
+            fn try_from_bytes(sk: &Self::ByteArray) -> Result<Self, &'static str> {
+                ml_dsa::expand_private::<K, L, PK_LEN, SK_LEN>(ETA, sk)
             }
 
 
-            fn into_bytes(self) -> Self::ByteArray {
+            fn to_bytes(&self) -> Self::Bytes {
                 // Extract the pre-computes
-                let PrivateKey {rho, cap_k, tr, s_1_hat_mont: s_hat_1_mont, s_2_hat_mont: s_hat_2_mont, t_0_hat_mont: t_hat_0_mont, ..} = &self;
+                let PrivateKey { rho, cap_k, tr, s_1_hat, s_2_hat, t_0_hat } = self;
 
-                // mont->norm each n coeff, of L entries of T, then inverse NTT
-                let s_1: [types::R; L] = ntt::inv_ntt(
-                    &core::array::from_fn(|l|
-                        types::T(core::array::from_fn(|n|
-                            helpers::mont_reduce(i64::from(s_hat_1_mont[l].0[n]))))));
+                // Inverse NTT, each coefficient first through `mont_reduce()`; see `inv_ntt()`
+                let s_1: [types::R; L] = ntt::inv_ntt(&core::array::from_fn(|l| {
+                    types::T(core::array::from_fn(|n| {
+                        helpers::mont_reduce(i64::from(s_1_hat[l].0[n]))
+                    }))
+                }));
                 // correct each coeff such that they are centered around 0
-                let s_1: [types::R; L] =
-                    core::array::from_fn(|l|
-                        types::R(core::array::from_fn(|n|
-                            helpers::center_mod(s_1[l].0[n]))));
+                let s_1: [types::R; L] = core::array::from_fn(|l| {
+                    types::R(core::array::from_fn(|n| helpers::center_mod(s_1[l].0[n])))
+                });
 
-                let s_2: [types::R; K] = ntt::inv_ntt(
-                    &core::array::from_fn(|k|
-                        types::T(core::array::from_fn(|n|
-                            helpers::mont_reduce(i64::from(s_hat_2_mont[k].0[n]))))));
-                let s_2: [types::R; K] =
-                    core::array::from_fn(|k|
-                        types::R(core::array::from_fn(|n|
-                            helpers::center_mod(s_2[k].0[n]))));
+                let s_2: [types::R; K] = ntt::inv_ntt(&core::array::from_fn(|k| {
+                    types::T(core::array::from_fn(|n| {
+                        helpers::mont_reduce(i64::from(s_2_hat[k].0[n]))
+                    }))
+                }));
+                let s_2: [types::R; K] = core::array::from_fn(|k| {
+                    types::R(core::array::from_fn(|n| helpers::center_mod(s_2[k].0[n])))
+                });
 
 
-                let t_0: [types::R; K] = ntt::inv_ntt(
-                    &core::array::from_fn(|k|
-                        types::T(core::array::from_fn(|n|
-                            helpers::mont_reduce(i64::from(t_hat_0_mont[k].0[n]))))));
-                let t_0: [types::R; K] =
-                    core::array::from_fn(|k|
-                        types::R(core::array::from_fn(|n|
-                            helpers::center_mod(t_0[k].0[n]))));
+                let t_0: [types::R; K] = ntt::inv_ntt(&core::array::from_fn(|k| {
+                    types::T(core::array::from_fn(|n| {
+                        helpers::mont_reduce(i64::from(t_0_hat[k].0[n]))
+                    }))
+                }));
+                let t_0: [types::R; K] = core::array::from_fn(|k| {
+                    types::R(core::array::from_fn(|n| helpers::center_mod(t_0[k].0[n])))
+                });
 
-                // Encode and return
-                encodings::sk_encode::<K, L, SK_LEN>(ETA, rho, cap_k, tr, &s_1, &s_2, &t_0)
+                // Encode into a local that is wiped when this function returns, and return a copy
+                // in a wrapper that wipes the bytes when the caller drops it
+                let mut sk = crate::Zeroizing::new([0u8; SK_LEN]);
+                encodings::sk_encode::<K, L, SK_LEN>(
+                    ETA, rho, cap_k, tr, &s_1, &s_2, &t_0, &mut sk,
+                );
+                crate::Zeroizing::new(*sk)
             }
         }
 
 
         impl SerDes for PublicKey {
             type ByteArray = [u8; PK_LEN];
+            type Bytes = [u8; PK_LEN];
 
 
-            fn try_from_bytes(pk: Self::ByteArray) -> Result<Self, &'static str> {
-                let epk = ml_dsa::expand_public(&pk)?;
-                Ok(epk)
-
+            fn try_from_bytes(pk: &Self::ByteArray) -> Result<Self, &'static str> {
+                Ok(ml_dsa::expand_public(pk))
             }
 
 
-            fn into_bytes(self) -> Self::ByteArray {
+            fn to_bytes(&self) -> Self::Bytes {
                 // Extract the pre-computes
-                let PublicKey {rho, tr: _tr, t1_d2_hat_mont} = &self;
+                let PublicKey { rho, tr: _tr, t1_d2_hat } = self;
 
                 // reconstruct t1_d2 then t1
-                let t1_d2: [types::R; K] = ntt::inv_ntt(
-                    &core::array::from_fn(|k|
-                        types::T(core::array::from_fn(|n|
-                            helpers::mont_reduce(i64::from(t1_d2_hat_mont[k].0[n]))))));
+                let t1_d2: [types::R; K] = ntt::inv_ntt(&core::array::from_fn(|k| {
+                    types::T(core::array::from_fn(|n| {
+                        helpers::mont_reduce(i64::from(t1_d2_hat[k].0[n]))
+                    }))
+                }));
 
-                let t1: [types::R; K] = core::array::from_fn(|k|
-                    types::R(core::array::from_fn(|n|
-                        t1_d2[k].0[n] >> D)));
+                let t1: [types::R; K] = core::array::from_fn(|k| {
+                    types::R(core::array::from_fn(|n| t1_d2[k].0[n] >> D))
+                });
 
                 encodings::pk_encode(rho, &t1)
-             }
+            }
         }
 
 
         #[cfg(test)]
         mod tests {
             use super::*;
-            use rand_chacha::rand_core::SeedableRng;
             use crate::types::pre_hash;
+            use rand_chacha::rand_core::SeedableRng;
             use sha2::{Digest, Sha256, Sha512};
-            use sha3::{Shake128,digest::{Update,ExtendableOutput,XofReader}};
+            use sha3::{
+                digest::{ExtendableOutput, Update, XofReader},
+                Shake128,
+            };
 
-            fn digest(message: &[u8], hash_oid: &[u8], hash: &mut [u8; 64]) -> Result<usize, &'static str>  {
+            fn digest(
+                message: &[u8], hash_oid: &[u8], hash: &mut [u8; 64],
+            ) -> Result<usize, &'static str> {
                 // FIXME: should use match, but i can't get match to
                 // work with a [u8] Scrutinee and a [u8; 11] MatchArm,
                 // so fall back to using if/else
@@ -667,13 +705,15 @@ macro_rules! functionality {
                     assert!(pk.verify(&message1, &sig, &[]));
                     assert!(!pk.verify(&message2, &sig, &[]));
                     for ph in [pre_hash::SHA2_256, pre_hash::SHA2_512, pre_hash::SHAKE_128] {
-                        let mut hash = [ 0u8;64];
+                        let mut hash = [0u8; 64];
                         let hashlen = digest(&message1, &ph, &mut hash).unwrap();
-                        let sig = sk.try_hash_sign_with_rng(&mut rng, &hash[0..hashlen], &[], &ph).unwrap();
+                        let sig = sk
+                            .try_hash_sign_with_rng(&mut rng, &hash[0..hashlen], &[], &ph)
+                            .unwrap();
                         let v1 = pk.hash_verify(&hash[0..hashlen], &sig, &[], &ph);
                         assert!(v1);
                     }
-                    assert_eq!(pk.clone().into_bytes(), sk.get_public_key().into_bytes());
+                    assert_eq!(pk, sk.get_public_key());
                 }
 
                 // `try_keygen` / `try_sign` / `try_hash_sign` need the OS RNG. The cross
@@ -688,7 +728,7 @@ macro_rules! functionality {
                     assert!(sk.try_sign(&message1, &[0u8; 257]).is_err());
 
                     for ph in [pre_hash::SHA2_256, pre_hash::SHA2_512, pre_hash::SHAKE_128] {
-                        let mut hash = [ 0u8;64];
+                        let mut hash = [0u8; 64];
                         let hashlen = digest(&message1, &ph, &mut hash).unwrap();
                         let sig = sk.try_hash_sign(&hash[0..hashlen], &[], &ph).unwrap();
                         let v2 = pk.hash_verify(&hash[0..hashlen], &sig, &[], &ph);
@@ -699,22 +739,35 @@ macro_rules! functionality {
                     let too_long = [0u8; crate::MAX_PREHASH_LEN + 1];
                     assert!(sk.try_hash_sign(&too_long, &[], &pre_hash::SHA2_256).is_err());
                     assert!(!pk.hash_verify(&too_long, &sig, &[], &pre_hash::SHA2_256));
-                    assert_eq!(pk.clone().into_bytes(), sk.get_public_key().into_bytes());
+                    assert_eq!(pk, sk.get_public_key());
                 }
 
                 let (pk, sk) = KG::keygen_from_seed(&[0x11u8; 32]);
                 let sig = sk.try_sign_with_seed(&[12u8; 32], &message1, &[]).unwrap();
                 assert!(pk.verify(&message1, &sig, &[]));
-                let mut hash = [ 0u8; 64 ];
+                let mut hash = [0u8; 64];
                 if let Ok(hashlen) = digest(&message1, &pre_hash::SHA2_256, &mut hash) {
-                    let sig = sk.try_hash_sign_with_seed(&[34u8; 32], &hash[0..hashlen], &[], &pre_hash::SHA2_256).unwrap();
+                    let sig = sk
+                        .try_hash_sign_with_seed(
+                            &[34u8; 32],
+                            &hash[0..hashlen],
+                            &[],
+                            &pre_hash::SHA2_256,
+                        )
+                        .unwrap();
                     assert!(pk.hash_verify(&hash[0..hashlen], &sig, &[], &pre_hash::SHA2_256));
                 }
 
-                let pk_bytes = pk.into_bytes();
-                if pk_bytes.len() == 1312 { assert_eq!(pk_bytes[0], 197) }
-                if pk_bytes.len() == 1952 { assert_eq!(pk_bytes[0], 177) }
-                if pk_bytes.len() == 2592 { assert_eq!(pk_bytes[0], 16) }
+                let pk_bytes = pk.to_bytes();
+                if pk_bytes.len() == 1312 {
+                    assert_eq!(pk_bytes[0], 197)
+                }
+                if pk_bytes.len() == 1952 {
+                    assert_eq!(pk_bytes[0], 177)
+                }
+                if pk_bytes.len() == 2592 {
+                    assert_eq!(pk_bytes[0], 16)
+                }
 
                 #[cfg(feature = "dudect")]
                 #[allow(deprecated)]
@@ -739,14 +792,14 @@ macro_rules! functionality {
         pub fn dudect_keygen_sign_with_rng(
             rng: &mut impl CryptoRngCore, message: &[u8],
         ) -> Result<[u8; SIG_LEN], &'static str> {
-            let (_pk, sk) = ml_dsa::key_gen::<true, K, L, PK_LEN, SK_LEN>(rng, ETA)?;
+            let (_pk, sk) = ml_dsa::key_gen::<true, K, L, PK_LEN>(rng, ETA)?;
             // rnd is wiped when it goes out of scope (FIPS 204 §3.6.3)
             let mut rnd = zeroize::Zeroizing::new([0u8; 32]);
             rng.try_fill_bytes(&mut rnd[..]).map_err(|_| "Random number generator failed")?;
             // Pure ML-DSA framing of `message` with an empty context
-            let mu = ml_dsa::mu(&[&sk.tr, &[0u8], &[0u8], message]);
-            ml_dsa::sign_internal::<true, K, L, LAMBDA_DIV4, SIG_LEN, SK_LEN, W1_LEN>(
-                BETA, GAMMA1, GAMMA2, OMEGA, TAU, &sk, &mu, &rnd
+            let mu = ml_dsa::mu(&[&sk.tr, &[0u8], &[0u8], message], &[]);
+            ml_dsa::sign_internal::<true, K, L, LAMBDA_DIV4, SIG_LEN, W1_LEN>(
+                BETA, GAMMA1, GAMMA2, OMEGA, TAU, &sk, &mu, &rnd,
             )
         }
     };
@@ -765,7 +818,7 @@ macro_rules! functionality {
 /// functions to sign byte-array messages, such as [`traits::Signer::try_sign()`].
 ///
 /// **2)** Both of the `PrivateKey` and `PublicKey` structs implement the [`traits::SerDes`] trait.
-/// The originator utilizes the [`traits::SerDes::into_bytes()`] functions to serialize the structs
+/// The originator utilizes the [`traits::SerDes::to_bytes()`] functions to serialize the structs
 /// into byte-arrays for storage and/or transmission, similar to the message. Upon retrieval and/or receipt,
 /// the remote party utilizes the [`traits::SerDes::try_from_bytes()`] functions to deserialize the
 /// byte-arrays into structs.
@@ -807,7 +860,7 @@ pub mod ml_dsa_44 {
 /// functions to sign byte-array messages, such as [`traits::Signer::try_sign()`].
 ///
 /// **2)** Both of the `PrivateKey` and `PublicKey` structs implement the [`traits::SerDes`] trait.
-/// The originator utilizes the [`traits::SerDes::into_bytes()`] functions to serialize the structs
+/// The originator utilizes the [`traits::SerDes::to_bytes()`] functions to serialize the structs
 /// into byte-arrays for storage and/or transmission, similar to the message. Upon retrieval and/or receipt,
 /// the remote party utilizes the [`traits::SerDes::try_from_bytes()`] functions to deserialize the
 /// byte-arrays into structs.
@@ -847,7 +900,7 @@ pub mod ml_dsa_65 {
 /// functions to sign byte-array messages, such as [`traits::Signer::try_sign()`].
 ///
 /// **2)** Both of the `PrivateKey` and `PublicKey` structs implement the [`traits::SerDes`] trait.
-/// The originator utilizes the [`traits::SerDes::into_bytes()`] functions to serialize the structs
+/// The originator utilizes the [`traits::SerDes::to_bytes()`] functions to serialize the structs
 /// into byte-arrays for storage and/or transmission, similar to the message. Upon retrieval and/or receipt,
 /// the remote party utilizes the [`traits::SerDes::try_from_bytes()`] functions to deserialize the
 /// byte-arrays into structs.

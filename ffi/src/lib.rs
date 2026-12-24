@@ -84,8 +84,8 @@ macro_rules! parameter_set {
                     Some(seed) => fips204::$pc::KG::keygen_from_seed(&seed.data),
                 };
 
-                public_out.data = pubkey.into_bytes();
-                private_out.data = privkey.into_bytes();
+                public_out.data = pubkey.to_bytes();
+                private_out.data = *privkey.to_bytes();
                 ret::OK
             }
 
@@ -98,12 +98,15 @@ macro_rules! parameter_set {
                 let (Some(public_out), Some(private)) = (public_out, private) else {
                     return ret::NULL_PTR_ERROR;
                 };
-                let Ok(privkey) = fips204::$pc::PrivateKey::try_from_bytes(private.data) else {
+                // The key is borrowed from the result, not moved out of it, so that it is wiped
+                // where it was loaded
+                let loaded = fips204::$pc::PrivateKey::try_from_bytes(&private.data);
+                let Ok(privkey) = &loaded else {
                     return ret::DESERIALIZATION_ERROR;
                 };
                 let pubkey = privkey.get_public_key();
 
-                public_out.data = pubkey.into_bytes();
+                public_out.data = pubkey.to_bytes();
                 ret::OK
             }
 
@@ -127,7 +130,10 @@ macro_rules! parameter_set {
                 let msg = slice_from_c_buf!(message, message_size);
                 let ctx = slice_from_c_buf!(context, context_size);
 
-                let Ok(privkey) = fips204::$pc::PrivateKey::try_from_bytes(private.data) else {
+                // The key is borrowed from the result, not moved out of it, so that it is wiped
+                // where it was loaded
+                let loaded = fips204::$pc::PrivateKey::try_from_bytes(&private.data);
+                let Ok(privkey) = &loaded else {
                     return ret::DESERIALIZATION_ERROR;
                 };
                 let ans = if let Some(seed) = seed {
@@ -166,7 +172,10 @@ macro_rules! parameter_set {
                 let ctx = slice_from_c_buf!(context, context_size);
                 let hoid = slice_from_c_buf!(hash_oid, hash_oid_size);
 
-                let Ok(privkey) = fips204::$pc::PrivateKey::try_from_bytes(private.data) else {
+                // The key is borrowed from the result, not moved out of it, so that it is wiped
+                // where it was loaded
+                let loaded = fips204::$pc::PrivateKey::try_from_bytes(&private.data);
+                let Ok(privkey) = &loaded else {
                     return ret::DESERIALIZATION_ERROR;
                 };
                 let ans = if let Some(seed) = seed {
@@ -201,7 +210,7 @@ macro_rules! parameter_set {
                 let msg = slice_from_c_buf!(message, message_size);
                 let ctx = slice_from_c_buf!(context, context_size);
 
-                let Ok(pubkey) = fips204::$pc::PublicKey::try_from_bytes(public.data) else {
+                let Ok(pubkey) = fips204::$pc::PublicKey::try_from_bytes(&public.data) else {
                     return ret::DESERIALIZATION_ERROR;
                 };
 
@@ -234,7 +243,7 @@ macro_rules! parameter_set {
                 let ctx = slice_from_c_buf!(context, context_size);
                 let hoid = slice_from_c_buf!(hash_oid, hash_oid_size);
 
-                let Ok(pubkey) = fips204::$pc::PublicKey::try_from_bytes(public.data) else {
+                let Ok(pubkey) = fips204::$pc::PublicKey::try_from_bytes(&public.data) else {
                     return ret::DESERIALIZATION_ERROR;
                 };
 

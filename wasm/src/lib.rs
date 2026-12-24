@@ -12,9 +12,9 @@ pub fn sign(message: &str) -> String {
     let sig = sk.try_sign_with_rng(&mut rng, message.as_ref(), &[]).expect("sign failed");
     assert!(pk.verify(message.as_ref(), &sig, &[]), "verify failed");
 
-    let sk_hex = hex::encode(&sk.into_bytes());
+    let sk_hex = hex::encode(&sk.to_bytes());
     let sig_hex = hex::encode(&sig);
-    let pk_hex = hex::encode(&pk.into_bytes());
+    let pk_hex = hex::encode(&pk.to_bytes());
 
     let s0 = format!("The message to sign is: {}\n", message);
     let s1 = format!("The seed used to generate the keys is: {}\n\n", seed);

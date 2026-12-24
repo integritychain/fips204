@@ -6,8 +6,17 @@ use rand_core::{CryptoRng, CryptoRngCore, RngCore};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 
+// The traits below are sealed: code outside this crate can use them, but cannot implement them, so
+// a later release can add a method to one without breaking anyone.
+pub(crate) mod sealed {
+    pub trait Sealed {}
+}
+
+
 /// The `KeyGen` trait defines methods for generating public and private key pairs.
-pub trait KeyGen {
+///
+/// This trait is sealed: it cannot be implemented outside this crate.
+pub trait KeyGen: sealed::Sealed {
     /// The public key type for this security parameter set (used for verification).
     type PublicKey;
 
@@ -36,7 +45,7 @@ pub trait KeyGen {
     ///
     /// // Generate key pair and signature
     /// let (pk, sk) = ml_dsa_44::KG::try_keygen()?; // Generate both public and secret keys
-    /// let sig = sk.try_sign(&message, &[0])?; // Use the secret key to generate a message signature
+    /// let sig = sk.try_sign(&message, &[])?; // Use the secret key to generate a message signature
     /// # }
     /// # Ok(())}
     /// ```
@@ -69,7 +78,7 @@ pub trait KeyGen {
     ///
     /// // Generate key pair and signature
     /// let (pk, sk) = ml_dsa_44::KG::try_keygen_with_rng(&mut rng)?;  // Generate both public and secret keys
-    /// let sig = sk.try_sign_with_rng(&mut rng, &message, &[0])?;  // Use the secret key to generate a message signature
+    /// let sig = sk.try_sign_with_rng(&mut rng, &message, &[])?;  // Use the secret key to generate a message signature
     /// # }
     /// # Ok(())}
     /// ```
@@ -89,7 +98,6 @@ pub trait KeyGen {
     /// # use std::error::Error;
     /// # fn main() -> Result<(), Box<dyn Error>> {
     /// # #[cfg(feature = "ml-dsa-44")] {
-    /// use crate::fips204::RngCore;
     /// use fips204::ml_dsa_44; // Could also be ml_dsa_65 or ml_dsa_87.
     /// use fips204::traits::{KeyGen, Signer, Verifier};
     ///
@@ -99,9 +107,9 @@ pub trait KeyGen {
     ///
     /// // Generate key pair from the seed, then form a deterministic signature
     /// let (pk, sk) = ml_dsa_44::KG::keygen_from_seed(&xi);
-    /// let sig = sk.try_sign_with_seed(&[0u8; 32], &message, &[0])?;
+    /// let sig = sk.try_sign_with_seed(&[0u8; 32], &message, &[])?;
     ///
-    /// let res = pk.verify(&message, &sig, &[0]);
+    /// let res = pk.verify(&message, &sig, &[]);
     /// assert!(res); // Signature accepted
     /// # }
     /// # Ok(())}
@@ -112,7 +120,12 @@ pub trait KeyGen {
 
 
 /// The Signer trait is implemented for the `PrivateKey` struct on each of the security parameter sets.
-pub trait Signer {
+///
+/// `ctx` is the FIPS 204 context string, at most 255 bytes. Pass `&[]` unless your protocol defines
+/// one. It is signed with the message, so verification needs the same `ctx`.
+///
+/// This trait is sealed: it cannot be implemented outside this crate.
+pub trait Signer: sealed::Sealed {
     /// The signature is specific to the chosen security parameter set, e.g., ml-dsa-44, ml-dsa-65 or ml-dsa-87
     type Signature;
 
@@ -129,8 +142,8 @@ pub trait Signer {
     ///
     /// # Errors
     /// Returns an error when the random number generator fails or the `ctx` is longer than 255 bytes,
-    /// or when signing exceeds the FIPS 204 Appendix C limit of 814 attempts, which only a malformed
-    /// private key reaches; propagates internal errors.
+    /// or when signing exceeds the FIPS 204 Appendix C limit of 814 attempts; propagates internal
+    /// errors.
     ///
     /// # Examples
     /// ```rust
@@ -144,8 +157,8 @@ pub trait Signer {
     ///
     /// // Generate key pair and signature
     /// let (pk, sk) = ml_dsa_65::KG::try_keygen()?; // Generate both public and secret keys
-    /// let sig = sk.try_sign(&message, &[0])?; // Use the secret key to generate a message signature
-    /// let v = pk.verify(&message, &sig, &[0]); // Use the public to verify message signature
+    /// let sig = sk.try_sign(&message, &[])?; // Use the secret key to generate a message signature
+    /// let v = pk.verify(&message, &sig, &[]); // Use the public to verify message signature
     /// assert!(v);
     /// # }
     /// # Ok(())}
@@ -165,8 +178,8 @@ pub trait Signer {
     ///
     /// # Errors
     /// Returns an error when the random number generator fails or the `ctx` is longer than 255 bytes,
-    /// or when signing exceeds the FIPS 204 Appendix C limit of 814 attempts, which only a malformed
-    /// private key reaches; propagates internal errors.
+    /// or when signing exceeds the FIPS 204 Appendix C limit of 814 attempts; propagates internal
+    /// errors.
     ///
     /// # Examples
     /// ```rust
@@ -182,15 +195,17 @@ pub trait Signer {
     ///
     /// // Generate key pair and signature
     /// let (pk, sk) = ml_dsa_65::KG::try_keygen_with_rng(&mut rng)?;  // Generate both public and secret keys
-    /// let sig = sk.try_sign_with_rng(&mut rng, &message, &[0])?;  // Use the secret key to generate a message signature
-    /// let v = pk.verify(&message, &sig, &[0]); // Use the public to verify message signature
+    /// let sig = sk.try_sign_with_rng(&mut rng, &message, &[])?;  // Use the secret key to generate a message signature
+    /// let v = pk.verify(&message, &sig, &[]); // Use the public to verify message signature
     /// assert!(v);
     /// # }
     /// # Ok(())}
     /// ```
     fn try_sign_with_rng(
         &self, rng: &mut impl CryptoRngCore, message: &[u8], ctx: &[u8],
-    ) -> Result<Self::Signature, &'static str>;
+    ) -> Result<Self::Signature, &'static str> {
+        self.try_multipart_sign_with_rng(rng, &[message], ctx)
+    }
 
 
     /// Attempt to sign the given message, returning a digital signature on success, or an error if
@@ -201,8 +216,7 @@ pub trait Signer {
     ///
     /// # Errors
     /// Returns an error when the `ctx` is longer than 255 bytes, or when signing exceeds the
-    /// FIPS 204 Appendix C limit of 814 attempts, which only a malformed private key reaches;
-    /// propagates internal errors.
+    /// FIPS 204 Appendix C limit of 814 attempts; propagates internal errors.
     ///
     /// # Examples
     /// ```rust
@@ -218,8 +232,8 @@ pub trait Signer {
     ///
     /// // Generate key pair and signature
     /// let (pk, sk) = ml_dsa_65::KG::try_keygen_with_rng(&mut rng)?;  // Generate both public and secret keys
-    /// let sig = sk.try_sign_with_seed(&[0u8;32], &message, &[0])?;  // Use the secret key to generate a message signature
-    /// let v = pk.verify(&message, &sig, &[0]); // Use the public to verify message signature
+    /// let sig = sk.try_sign_with_seed(&[0u8;32], &message, &[])?;  // Use the secret key to generate a message signature
+    /// let v = pk.verify(&message, &sig, &[]); // Use the public to verify message signature
     /// assert!(v);
     /// # }
     /// # Ok(())}
@@ -228,6 +242,103 @@ pub trait Signer {
         &self, seed: &[u8; 32], message: &[u8], ctx: &[u8],
     ) -> Result<Self::Signature, &'static str> {
         self.try_sign_with_rng(&mut DummyRng { data: *seed }, message, ctx)
+    }
+
+
+    /// As [`Signer::try_sign`], for a message held in several parts, such as a header and a body
+    /// in separate buffers. The parts are hashed in order and nothing is copied to join them. The
+    /// result is the ordinary ML-DSA signature of the joined message, so [`Verifier::verify`]
+    /// accepts it for the joined message. Where one part ends and the next begins is not signed:
+    /// `[b"ab", b"c"]` and `[b"a", b"bc"]` are the same message, and an empty list is the empty
+    /// message. This function utilizes the **OS default** random number generator.
+    ///
+    /// # Errors
+    /// As [`Signer::try_sign`].
+    ///
+    /// # Examples
+    /// ```rust
+    /// # use std::error::Error;
+    /// # fn main() -> Result<(), Box<dyn Error>> {
+    /// # #[cfg(all(feature = "ml-dsa-65", feature = "default-rng"))] {
+    /// use fips204::ml_dsa_65; // Could also be ml_dsa_44 or ml_dsa_87.
+    /// use fips204::traits::{KeyGen, Signer, Verifier};
+    ///
+    /// let (header, body) = ([0u8, 1, 2], [3u8, 4, 5, 6, 7]);
+    ///
+    /// let (pk, sk) = ml_dsa_65::KG::try_keygen()?; // Generate both public and secret keys
+    /// let sig = sk.try_multipart_sign(&[&header, &body], &[])?; // Sign the two parts in order
+    /// assert!(pk.multipart_verify(&[&header, &body], &sig, &[]));
+    /// assert!(pk.verify(&[0u8, 1, 2, 3, 4, 5, 6, 7], &sig, &[])); // The message in one piece
+    /// # }
+    /// # Ok(())}
+    /// ```
+    #[cfg(feature = "default-rng")]
+    fn try_multipart_sign(
+        &self, message: &[&[u8]], ctx: &[u8],
+    ) -> Result<Self::Signature, &'static str> {
+        self.try_multipart_sign_with_rng(&mut OsRng, message, ctx)
+    }
+
+
+    /// As [`Signer::try_sign_with_rng`], for a message held in several parts; see
+    /// [`Signer::try_multipart_sign`]. This function utilizes the **provided** random number
+    /// generator.
+    ///
+    /// # Errors
+    /// As [`Signer::try_sign_with_rng`].
+    ///
+    /// # Examples
+    /// ```rust
+    /// # use std::error::Error;
+    /// # fn main() -> Result<(), Box<dyn Error>> {
+    /// # #[cfg(feature = "ml-dsa-65")] {
+    /// use fips204::ml_dsa_65; // Could also be ml_dsa_44 or ml_dsa_87.
+    /// use fips204::traits::{KeyGen, Signer, Verifier};
+    /// use rand_chacha::rand_core::SeedableRng;
+    ///
+    /// let (header, body) = ([0u8, 1, 2], [3u8, 4, 5, 6, 7]);
+    /// let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(123);
+    ///
+    /// let (pk, sk) = ml_dsa_65::KG::try_keygen_with_rng(&mut rng)?;
+    /// let sig = sk.try_multipart_sign_with_rng(&mut rng, &[&header, &body], &[])?;
+    /// assert!(pk.multipart_verify(&[&header, &body], &sig, &[]));
+    /// # }
+    /// # Ok(())}
+    /// ```
+    fn try_multipart_sign_with_rng(
+        &self, rng: &mut impl CryptoRngCore, message: &[&[u8]], ctx: &[u8],
+    ) -> Result<Self::Signature, &'static str>;
+
+
+    /// As [`Signer::try_sign_with_seed`], for a message held in several parts; see
+    /// [`Signer::try_multipart_sign`]. This function utilizes the **provided seed to support (less
+    /// common) deterministic signatures**.
+    ///
+    /// # Errors
+    /// As [`Signer::try_sign_with_seed`].
+    ///
+    /// # Examples
+    /// ```rust
+    /// # use std::error::Error;
+    /// # fn main() -> Result<(), Box<dyn Error>> {
+    /// # #[cfg(feature = "ml-dsa-65")] {
+    /// use fips204::ml_dsa_65; // Could also be ml_dsa_44 or ml_dsa_87.
+    /// use fips204::traits::{KeyGen, Signer, Verifier};
+    ///
+    /// let (header, body) = ([0u8, 1, 2], [3u8, 4, 5, 6, 7]);
+    ///
+    /// let (pk, sk) = ml_dsa_65::KG::keygen_from_seed(&[1u8; 32]);
+    /// let sig = sk.try_multipart_sign_with_seed(&[0u8; 32], &[&header, &body], &[])?;
+    /// // The same bytes as signing the joined message with the same seed
+    /// assert_eq!(sig, sk.try_sign_with_seed(&[0u8; 32], &[0u8, 1, 2, 3, 4, 5, 6, 7], &[])?);
+    /// assert!(pk.multipart_verify(&[&header, &body], &sig, &[]));
+    /// # }
+    /// # Ok(())}
+    /// ```
+    fn try_multipart_sign_with_seed(
+        &self, seed: &[u8; 32], message: &[&[u8]], ctx: &[u8],
+    ) -> Result<Self::Signature, &'static str> {
+        self.try_multipart_sign_with_rng(&mut DummyRng { data: *seed }, message, ctx)
     }
 
 
@@ -243,7 +354,7 @@ pub trait Signer {
     /// # Errors
     /// Returns an error when the random number generator fails, the `ctx` is longer than 255 bytes,
     /// `hash_oid` is not a DER-encoded OID, `hash` is not the output length of a [`crate::pre_hash`]
-    /// OID or is longer than 1024 bytes, or signing exceeds its attempt limit; propagates internal
+    /// OID or is empty or longer than 1024 bytes, or signing exceeds its attempt limit; propagates internal
     /// errors.
     ///
     /// # Examples
@@ -261,8 +372,8 @@ pub trait Signer {
     ///
     /// // Generate key pair and signature
     /// let (pk, sk) = ml_dsa_65::KG::try_keygen()?; // Generate both public and secret keys
-    /// let sig = sk.try_hash_sign(&digest, &[0], &pre_hash::SHA2_512)?; // Use the secret key to sign the digest
-    /// let v = pk.hash_verify(&digest, &sig, &[0], &pre_hash::SHA2_512); // Use the public key to verify the digest signature
+    /// let sig = sk.try_hash_sign(&digest, &[], &pre_hash::SHA2_512)?; // Use the secret key to sign the digest
+    /// let v = pk.hash_verify(&digest, &sig, &[], &pre_hash::SHA2_512); // Use the public key to verify the digest signature
     /// assert!(v);
     /// # }
     /// # Ok(())}
@@ -287,7 +398,7 @@ pub trait Signer {
     /// # Errors
     /// Returns an error when the random number generator fails, the `ctx` is longer than 255 bytes,
     /// `hash_oid` is not a DER-encoded OID, `hash` is not the output length of a [`crate::pre_hash`]
-    /// OID or is longer than 1024 bytes, or signing exceeds its attempt limit; propagates internal
+    /// OID or is empty or longer than 1024 bytes, or signing exceeds its attempt limit; propagates internal
     /// errors.
     ///
     /// # Examples
@@ -307,8 +418,8 @@ pub trait Signer {
     ///
     /// // Generate key pair and signature
     /// let (pk, sk) = ml_dsa_65::KG::try_keygen_with_rng(&mut rng)?;  // Generate both public and secret keys
-    /// let sig = sk.try_hash_sign_with_rng(&mut rng, &digest, &[0], &pre_hash::SHA2_512)?;  // Use the secret key to sign the digest
-    /// let v = pk.hash_verify(&digest, &sig, &[0], &pre_hash::SHA2_512); // Use the public key to verify the digest signature
+    /// let sig = sk.try_hash_sign_with_rng(&mut rng, &digest, &[], &pre_hash::SHA2_512)?;  // Use the secret key to sign the digest
+    /// let v = pk.hash_verify(&digest, &sig, &[], &pre_hash::SHA2_512); // Use the public key to verify the digest signature
     /// assert!(v);
     /// # }
     /// # Ok(())}
@@ -329,7 +440,7 @@ pub trait Signer {
     ///
     /// # Errors
     /// Returns an error when the `ctx` is longer than 255 bytes, `hash_oid` is not a DER-encoded OID,
-    /// `hash` is not the output length of a [`crate::pre_hash`] OID or is longer than 1024 bytes, or
+    /// `hash` is not the output length of a [`crate::pre_hash`] OID or is empty or longer than 1024 bytes, or
     /// signing exceeds its attempt limit; propagates internal errors.
     ///
     /// # Examples
@@ -349,8 +460,8 @@ pub trait Signer {
     ///
     /// // Generate key pair and signature
     /// let (pk, sk) = ml_dsa_65::KG::try_keygen_with_rng(&mut rng)?;  // Generate both public and secret keys
-    /// let sig = sk.try_hash_sign_with_seed(&[0u8;32], &digest, &[0], &pre_hash::SHA2_512)?;  // Use the secret key to sign the digest
-    /// let v = pk.hash_verify(&digest, &sig, &[0], &pre_hash::SHA2_512); // Use the public key to verify the digest signature
+    /// let sig = sk.try_hash_sign_with_seed(&[0u8;32], &digest, &[], &pre_hash::SHA2_512)?;  // Use the secret key to sign the digest
+    /// let v = pk.hash_verify(&digest, &sig, &[], &pre_hash::SHA2_512); // Use the public key to verify the digest signature
     /// assert!(v);
     /// # }
     /// # Ok(())}
@@ -370,13 +481,13 @@ pub trait Signer {
     /// # fn main() -> Result<(), Box<dyn Error>> {
     /// # #[cfg(feature = "ml-dsa-65")] {
     /// use fips204::ml_dsa_65; // Could also be ml_dsa_44 or ml_dsa_87.
-    /// use fips204::traits::{KeyGen, SerDes, Signer};
+    /// use fips204::traits::{KeyGen, Signer};
     ///
     /// let (pk1, sk) = ml_dsa_65::KG::keygen_from_seed(&[0u8; 32]);
     ///
     /// // The public key can be derived from the secret key
     /// let pk2 = sk.get_public_key();
-    /// assert_eq!(pk1.into_bytes(), pk2.into_bytes());
+    /// assert_eq!(pk1, pk2);
     /// # }
     /// # Ok(())
     /// # }
@@ -409,13 +520,19 @@ impl CryptoRng for DummyRng {}
 
 
 /// The Verifier trait is implemented for `PublicKey` on each of the security parameter sets.
-pub trait Verifier {
+///
+/// `ctx` is the FIPS 204 context string, at most 255 bytes. Pass `&[]` unless your protocol defines
+/// one. A signature verifies only with the `ctx` it was made with.
+///
+/// This trait is sealed: it cannot be implemented outside this crate.
+pub trait Verifier: sealed::Sealed {
     /// The signature is specific to the chosen security parameter set, e.g., ml-dsa-44, ml-dsa-65
     /// or ml-dsa-87
     type Signature;
 
     /// Verifies a digital signature on a message with respect to a `PublicKey`. As this function
-    /// operates on purely public data, it does not provide constant-time assurances.
+    /// operates on purely public data, it does not provide constant-time assurances. Returns `false`
+    /// when `ctx` is longer than 255 bytes or the signature does not verify.
     ///
     /// # Examples
     /// ```rust
@@ -429,14 +546,40 @@ pub trait Verifier {
     ///
     /// // Generate key pair and signature
     /// let (pk, sk) = ml_dsa_65::KG::try_keygen()?; // Generate both public and secret keys
-    /// let sig = sk.try_sign(&message, &[0])?; // Use the secret key to generate a message signature
-    /// let v = pk.verify(&message, &sig, &[0]); // Use the public to verify message signature
+    /// let sig = sk.try_sign(&message, &[])?; // Use the secret key to generate a message signature
+    /// let v = pk.verify(&message, &sig, &[]); // Use the public to verify message signature
     /// assert!(v);
     /// # }
     /// # Ok(())}
     /// ```
     #[must_use]
-    fn verify(&self, message: &[u8], signature: &Self::Signature, ctx: &[u8]) -> bool;
+    fn verify(&self, message: &[u8], signature: &Self::Signature, ctx: &[u8]) -> bool {
+        self.multipart_verify(&[message], signature, ctx)
+    }
+
+
+    /// As [`Verifier::verify`], for a message held in several parts. The parts are hashed in order
+    /// and nothing is copied to join them. Where one part ends and the next begins is not signed,
+    /// so this accepts any signature that [`Verifier::verify`] accepts for the joined message.
+    ///
+    /// # Examples
+    /// ```rust
+    /// # use std::error::Error;
+    /// # fn main() -> Result<(), Box<dyn Error>> {
+    /// # #[cfg(feature = "ml-dsa-65")] {
+    /// use fips204::ml_dsa_65; // Could also be ml_dsa_44 or ml_dsa_87.
+    /// use fips204::traits::{KeyGen, Signer, Verifier};
+    ///
+    /// let (header, body) = ([0u8, 1, 2], [3u8, 4, 5, 6, 7]);
+    ///
+    /// let (pk, sk) = ml_dsa_65::KG::keygen_from_seed(&[1u8; 32]);
+    /// let sig = sk.try_sign_with_seed(&[0u8; 32], &[0u8, 1, 2, 3, 4, 5, 6, 7], &[])?;
+    /// assert!(pk.multipart_verify(&[&header, &body], &sig, &[]));
+    /// # }
+    /// # Ok(())}
+    /// ```
+    #[must_use]
+    fn multipart_verify(&self, message: &[&[u8]], signature: &Self::Signature, ctx: &[u8]) -> bool;
 
 
     /// Verifies a HashML-DSA signature over a precomputed digest. `hash` is `PH(M)` and `hash_oid`
@@ -444,7 +587,7 @@ pub trait Verifier {
     /// The caller must supply the same digest and OID that were signed. As this function operates on
     /// purely public data, it does not provide constant-time assurances. Returns `false` when `ctx`
     /// is longer than 255 bytes, `hash_oid` is not a DER-encoded OID, `hash` is not the output length
-    /// of a [`crate::pre_hash`] OID or is longer than 1024 bytes, or the signature does not verify.
+    /// of a [`crate::pre_hash`] OID or is empty or longer than 1024 bytes, or the signature does not verify.
     ///
     /// # Examples
     /// ```rust
@@ -461,8 +604,8 @@ pub trait Verifier {
     ///
     /// // Generate key pair and signature
     /// let (pk, sk) = ml_dsa_65::KG::try_keygen()?; // Generate both public and secret keys
-    /// let sig = sk.try_hash_sign(&digest, &[0], &pre_hash::SHA2_512)?; // Use the secret key to sign the digest
-    /// let v = pk.hash_verify(&digest, &sig, &[0], &pre_hash::SHA2_512); // Use the public key to verify the digest signature
+    /// let sig = sk.try_hash_sign(&digest, &[], &pre_hash::SHA2_512)?; // Use the secret key to sign the digest
+    /// let v = pk.hash_verify(&digest, &sig, &[], &pre_hash::SHA2_512); // Use the public key to verify the digest signature
     /// assert!(v);
     /// # }
     /// # Ok(())}
@@ -480,13 +623,31 @@ pub trait Verifier {
 /// fixed-size byte arrays enforce. Nonetheless, a `Result()` is returned during all deserialization operations to
 /// preserve the ability to add future checks (and for symmetry across structures). Private key deserialization
 /// also rejects a key whose `s1` or `s2` has a coefficient outside `[−η, η]`, which a malformed key can encode
-/// (FIPS 204 section 7.2).
-pub trait SerDes {
-    /// The fixed-size byte array to be serialized or deserialized
+/// (FIPS 204 section 7.2), and a key whose `t0` or `tr` does not match its `ρ`, `s1` and `s2`. A changed `K`
+/// is not detected, because nothing else in the key depends on it.
+///
+/// Code that is generic over this trait reads the bytes with `to_bytes().as_ref()`, and loads a key
+/// from a slice by converting it to the array reference first, `<&K::ByteArray>::try_from(slice)`,
+/// which needs the bound `for<'a> &'a K::ByteArray: TryFrom<&'a [u8]>`.
+///
+/// This trait is sealed: it cannot be implemented outside this crate.
+pub trait SerDes: sealed::Sealed {
+    /// The encoded key as a fixed-size byte array: `[u8; SK_LEN]` for a private key and
+    /// `[u8; PK_LEN]` for a public key, with the constants of the key's parameter-set module
     type ByteArray;
 
+    /// What [`SerDes::to_bytes`] returns: `ByteArray` for a public key, and
+    /// [`Zeroizing<ByteArray>`](crate::Zeroizing) for a private key, which dereferences to the
+    /// array and wipes it when dropped. Either way `as_ref()` gives the bytes as a slice.
+    type Bytes: AsRef<[u8]>;
 
-    /// Produces a byte array of fixed-size specific to the struct being serialized.
+
+    /// Produces a byte array of fixed-size specific to the struct being serialized. The key is not
+    /// consumed. The bytes of a private key come wrapped in [`Zeroizing`](crate::Zeroizing), which
+    /// wipes them when dropped; a copy taken out of the wrapper is the caller's to wipe. Use the
+    /// wrapper where it is returned: moving it, for example into `Ok(..)`, `Some(..)` or a `Box`,
+    /// can leave a copy of the bytes behind that nothing wipes. Do not print it with `{:?}`: with
+    /// `zeroize` 1.9.0 or older that shows the bytes.
     ///
     /// Encoding undoes the cached transform. Encode a key once when the bytes are
     /// needed, and verify from the `PublicKey` rather than serializing it on each verify.
@@ -503,15 +664,21 @@ pub trait SerDes {
     ///
     /// // Generate key pair and signature
     /// let (pk, sk) = ml_dsa_65::KG::try_keygen()?; // Generate both public and secret keys
-    /// let pk_bytes = pk.into_bytes(); // Serialize the public key
-    /// let sk_bytes = sk.into_bytes(); // Serialize the private key
+    /// let pk_bytes = pk.to_bytes(); // Serialize the public key
+    /// let sk_bytes = sk.to_bytes(); // Serialize the private key
     /// # }
     /// # Ok(())}
     /// ```
-    fn into_bytes(self) -> Self::ByteArray;
+    #[must_use]
+    fn to_bytes(&self) -> Self::Bytes;
 
 
-    /// Consumes a byte array of fixed-size specific to the struct being deserialized; performs validation
+    /// Reads a byte array of fixed-size specific to the struct being deserialized; performs
+    /// validation. The array is taken by reference, so the call does not copy it. A slice converts
+    /// with `<&[u8; SK_LEN]>::try_from(slice)`, which fails on a wrong length.
+    ///
+    /// For a public key only the length is checked, so any bytes load. For some, such as all zeros,
+    /// anyone can make signatures that verify: take public keys only from an authenticated source.
     ///
     /// # Errors
     /// Returns an error on malformed input.
@@ -526,14 +693,15 @@ pub trait SerDes {
     ///
     /// // Generate key pair and signature
     /// let (pk, sk) = ml_dsa_87::try_keygen()?; // Generate both public and secret keys
-    /// let pk_bytes = pk.into_bytes(); // Serialize the public key
-    /// let sk_bytes = sk.into_bytes(); // Serialize the private key
-    /// let pk2 = ml_dsa_87::PublicKey::try_from_bytes(pk_bytes)?;
-    /// let sk2 = ml_dsa_87::PrivateKey::try_from_bytes(sk_bytes)?;
+    /// let pk_bytes = pk.to_bytes(); // Serialize the public key
+    /// let sk_bytes = sk.to_bytes(); // Serialize the private key
+    /// let pk2 = ml_dsa_87::PublicKey::try_from_bytes(&pk_bytes)?;
+    /// let sk2 = ml_dsa_87::PrivateKey::try_from_bytes(&sk_bytes)?;
+    /// assert_eq!(pk, pk2);
     /// # }
     /// # Ok(())}
     /// ```
-    fn try_from_bytes(ba: Self::ByteArray) -> Result<Self, &'static str>
+    fn try_from_bytes(ba: &Self::ByteArray) -> Result<Self, &'static str>
     where
         Self: Sized;
 }

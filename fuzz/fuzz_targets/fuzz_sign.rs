@@ -29,7 +29,7 @@ fn fuzz_signer_for_params<S, V>(
     S: Signer<PublicKey = V>,
     V: Verifier<Signature = S::Signature> + SerDes + Clone,
     <S as Signer>::Signature: PartialEq,
-    <V as SerDes>::ByteArray: PartialEq,
+    <V as SerDes>::Bytes: PartialEq,
 {
     let (pk, sk) = keypair;
 
@@ -48,7 +48,7 @@ fn fuzz_signer_for_params<S, V>(
 
         // Verify public key derivation
         let derived_pk = sk.get_public_key();
-        assert!(derived_pk.clone().into_bytes() == pk.clone().into_bytes());
+        assert!(derived_pk.to_bytes() == pk.to_bytes());
         assert!(derived_pk.verify(data, &sig1, ctx));
     }
 
