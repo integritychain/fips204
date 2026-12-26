@@ -521,7 +521,10 @@ macro_rules! functionality {
             ///
             /// # Errors
             /// Returns an error when the random number generator fails.
-            #[deprecated = "Hook for the NIST ACVP internal test groups; do not use elsewhere"]
+            #[deprecated(
+                since = "0.5.0",
+                note = "Hook for the NIST ACVP internal test groups; do not use elsewhere"
+            )]
             #[doc(hidden)]
             pub fn sign_internal(
                 &self, rng: &mut impl CryptoRngCore, m: &[u8], hedged: bool,
@@ -537,7 +540,10 @@ macro_rules! functionality {
             ///
             /// # Errors
             /// Returns an error when the random number generator fails.
-            #[deprecated = "Hook for the NIST ACVP internal test groups; do not use elsewhere"]
+            #[deprecated(
+                since = "0.5.0",
+                note = "Hook for the NIST ACVP internal test groups; do not use elsewhere"
+            )]
             #[doc(hidden)]
             pub fn sign_mu(
                 &self, rng: &mut impl CryptoRngCore, mu: &[u8; 64], hedged: bool,
@@ -560,7 +566,10 @@ macro_rules! functionality {
             /// Algorithm 8 `ML-DSA.Verify_internal(pk, 𝑀′, 𝜎)`: verify a caller-formatted 𝑀′.
             ///
             /// See [`PrivateKey::sign_internal`].
-            #[deprecated = "Hook for the NIST ACVP internal test groups; do not use elsewhere"]
+            #[deprecated(
+                since = "0.5.0",
+                note = "Hook for the NIST ACVP internal test groups; do not use elsewhere"
+            )]
             #[doc(hidden)]
             #[must_use]
             pub fn verify_internal(&self, m: &[u8], sig: &[u8; SIG_LEN]) -> bool {
@@ -572,7 +581,10 @@ macro_rules! functionality {
 
             /// Algorithm 8 from step 8 on, with the message representative µ given by the
             /// caller (the NIST `externalMu` groups). See [`PrivateKey::sign_internal`].
-            #[deprecated = "Hook for the NIST ACVP internal test groups; do not use elsewhere"]
+            #[deprecated(
+                since = "0.5.0",
+                note = "Hook for the NIST ACVP internal test groups; do not use elsewhere"
+            )]
             #[doc(hidden)]
             #[must_use]
             pub fn verify_mu(&self, mu: &[u8; 64], sig: &[u8; SIG_LEN]) -> bool {
@@ -800,7 +812,10 @@ macro_rules! functionality {
         ///
         /// # Errors
         /// Returns an error when the random number generator fails; propagates internal errors.
-        #[deprecated = "Function for constant-time testing; do not use elsewhere"]
+        #[deprecated(
+            since = "0.4.4",
+            note = "Function for constant-time testing; do not use elsewhere"
+        )]
         #[doc(hidden)]
         #[cfg(feature = "dudect")]
         pub fn dudect_keygen_sign_with_rng(
