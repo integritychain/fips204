@@ -101,6 +101,11 @@ The NIST tests under `test/` read vectors from `../../tests/nist_vectors` in a s
 or from the directory named by `FIPS204_NIST_VECTORS`. The published `fips204` crate includes
 the keyGen vectors, under `tests/nist_vectors/`.
 
+A `Seed` or `PrivateKey` overwrites its memory with zeros when nothing
+refers to it any more.  A `bytes` object cannot be overwritten, so bytes
+that you pass in, or get from `bytes(private_key)`, can stay in memory
+after you have dropped them.
+
 This module should have reasonable type annotations and docstrings for
 the public interface.  If you discover a problem with type
 annotations, or see a way that this kind of documentation could be

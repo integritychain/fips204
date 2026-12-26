@@ -4,13 +4,13 @@ or to the body of `make_hint()`, or if the source writes a mask, absolute value,
 without `neg_mask()`.
 
 This catches a barrier removed or bypassed at an existing site. It is not a constant-time check:
-a rewrite of one of these functions needs the compiled code read again. Signing is generic over the
-RNG, so the crate's own build has no compiled copy of it; CI also runs this on `.github/ct_sign`.
+a rewrite of one of these functions needs the compiled code read again.
 
-It also fails if signing builds a secret array by value again, or if a function that writes one is
-inlined or its scrub is removed: each can leave secret values on the stack.
+It also fails if the source could leave a secret in memory where tests/wipe.rs does not look: if a call
+is added, if the functions that overwrite the stack and the registers can be inlined, if a dropped key
+or the C library no longer wipes what it should, or if the Python module makes another copy of a key.
 
-usage: ct_guard.py <crate-root> <fips204 or ct_sign .s file> <rust-src library dir> <max signed branches on the `if a > 0` line>
+usage: ct_guard.py <crate-root> <fips204 .s file> <rust-src library dir> <max signed branches on the `if a > 0` line>
 """
 import re, sys, os
 if not __debug__: sys.exit("ct_guard.py checks with assert, which python -O removes")
@@ -46,23 +46,25 @@ last = hint.index("}", first)
 site["src/high_low.rs"] |= set(range(first, last + 1))
 assert code(hint[last - 1]).strip() == "neg_mask((r1 ^ v1).wrapping_neg()) & 1", "make_hint(): the bit is not taken from neg_mask()"
 
-# Signing, steps 11 to 26: arrays that give the key away are written in place. By value are only the
-# commitment w_1 (two nested `from_fn()`) and ĉ (one `ntt()`).
-sign_src = open(os.path.join(root, "src/ml_dsa.rs"), encoding="utf-8").read()
-steps = "\n".join(code(l) for l in sign_src[sign_src.index("// 11: y"):sign_src.index("// 26: h")].split("\n"))
-by_value = [len(re.findall(r"\b" + f + r"\b", steps)) for f in ("from_fn", "ntt", "inv_ntt", "mat_vec_mul")]
-assert by_value == [2, 1, 0, 0], f"sign_internal(): arrays built by value changed: {by_value}"
-# What registers spilled is wiped, and what loading left is overwritten, only if these functions
-# have frames of their own.
-for path, fns in {"ntt": "ntt_into inv_ntt_into", "helpers": "mat_vec_mul_into", "conversion": "bit_unpack",
-                  "ml_dsa": "challenge_product_into expand_private sign_internal", "hashing": "shake256_wiped scrub_hash_stack rej_bounded_poly"}.items():
-    text = open(os.path.join(root, f"src/{path}.rs"), encoding="utf-8").read()
-    for f in fns.split(): assert re.search(r"#\[inline\(never\)\]\n(pub\(crate\) )?fn " + f + r"\b", text), f"{f}(): is not #[inline(never)]"
-assert "    inv_ntt_into(&product, out);\n    scrub_hash_stack();\n}" in sign_src, "challenge_times(): does not end with the scrub"
-scrubs = [len(lines_matching(f"src/{p}.rs", lambda l: code(l).strip() == "scrub_hash_stack();")) for p in ("ml_dsa", "hashing")]
-assert scrubs == [3, 3], f"the calls of scrub_hash_stack() in ml_dsa.rs and hashing.rs changed: {scrubs}"
-wipes = [len(lines_matching(f"src/{p}.rs", lambda l: code(l).strip().endswith(".zeroize();"))) for p in ("ml_dsa", "hashing")]
-assert wipes == [1, 6], f"the wipes in ml_dsa.rs and hashing.rs changed: {wipes}"
+# Every call that is given or makes a secret works inside wipe_after(), and tests/wipe.rs looks at what
+# it leaves. When a call is added, do both and then change the numbers.
+calls = [len(lines_matching("src/lib.rs", lambda l: name in code(l))) for name in ("ml_dsa::", "wipe_after::<")]
+assert calls == [16, 9], f"lib.rs: the calls into ml_dsa.rs, or those of wipe_after(), changed: {calls}"
+# What a call left is overwritten only if these functions have frames of their own
+source = lambda path: open(os.path.join(root, path), encoding="utf-8").read()
+for f in ("below", "run", "wipe_registers", "wipe_stack"):
+    assert re.search(r"#\[inline\(never\)\]\n *(pub\(crate\) )?fn " + f + r"\b", source("src/helpers.rs")), f"{f}(): is not #[inline(never)]"
+# tests/wipe.rs does not notice what the C functions, Python and the random generator of a browser leave,
+# nor in every build that a dropped key no longer wipes the registers. A C function wipes its random seed,
+# and borrows a key where it was made; Python copies a key only when it is asked for the bytes; random
+# bytes of the system come from SystemRng.
+assert "self.zeroize();\n        crate::helpers::wipe_registers();" in source("src/types.rs"), "PrivateKey::drop(): does not wipe the key and the registers"
+in_c = [source("ffi/src/lib.rs").count(s) for s in ("Zeroizing::new(", "= &loaded else", "= &fips204::$pc::KG::keygen_from_seed(")]
+assert in_c == [1, 3, 1], f"ffi/src/lib.rs: a random seed is not wiped, or a private key is moved: {in_c}"
+in_python = source("ffi/python/fips204.py").count("bytes(self")
+assert in_python == 3, f"fips204.py: the copies of a seed or a key changed: {in_python}"
+in_js = [source("src/traits.rs").count(s) for s in ("OsRng", "OsRng.try_fill_bytes(&mut [0u8; 32])?")]
+assert in_js == [3, 1], f"traits.rs: random bytes of the system can stay in the JavaScript buffer of getrandom: {in_js}"
 
 # D: a mask, absolute value, minimum or maximum written without the helper. The branch such a
 # line compiles to is attributed to the line itself, which rules A and B do not look at, so the
@@ -80,7 +82,7 @@ for l in open(os.path.join(libsrc, "core/src/num/int_macros.rs"), encoding="utf-
     if m and not l.lstrip().startswith("//"): cur = m.group(1)
     enclosing.append(cur)
 
-files, loc, counts, shown, at_site = {}, None, {"A": 0, "B": 0, "C": 0}, 0, 0
+files, loc, counts, shown, at_hint = {}, None, {"A": 0, "B": 0, "C": 0}, 0, 0
 for raw in open(asm, encoding="utf-8", errors="replace"):
     s = raw.strip()
     m = re.match(r'\.file\s+(\d+)\s+"([^"]*)"(?:\s+"([^"]*)")?', s)
@@ -91,7 +93,7 @@ for raw in open(asm, encoding="utf-8", errors="replace"):
     if not s or s[0] in ".@#" or s.endswith(":") or loc is None: continue
     mn = re.sub(r"\.[nw]$", "", s.split()[0])
     f, line = loc
-    at_site += any(f.endswith(k) and line in v for k, v in site.items())
+    at_hint += f.endswith("src/high_low.rs") and first <= line <= last
     if mn not in COND: continue
     kind = None
     if f.endswith("core/src/num/int_macros.rs") and 0 < line <= len(enclosing) and enclosing[line - 1] in CORE_FNS: kind = "A"
@@ -102,7 +104,7 @@ for raw in open(asm, encoding="utf-8", errors="replace"):
     if kind:
         counts[kind] += 1
         if kind != "C" and shown < 5: shown += 1; print(f"  {mn} at {f.split('/library/')[-1].split('/src/')[-1]}:{line}")
-assert at_site, "no instruction is attributed to a sign-mask site: is the line table missing?"
+assert at_hint, "no instruction is attributed to make_hint(), which only signing calls: is the line table missing, or signing generic?"
 for r in raw_sites: print(f"  mask, absolute value, minimum or maximum without neg_mask() at {r}")
 print(f"A={counts['A']} B={counts['B']} C={counts['C']} D={len(raw_sites)} (allowed: A=0 B=0 C<={max_c} D=0)")
 sys.exit(1 if counts["A"] + counts["B"] + len(raw_sites) > 0 or counts["C"] > max_c else 0)

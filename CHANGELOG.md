@@ -24,9 +24,10 @@ Breaking and hardening release. Keys, signatures and verification results are un
 - `PublicKey` implements `Debug` (showing ρ only), `PartialEq` and `Eq`.
 
 ### Changed
-- `try_from_bytes` no longer copies the encoded key. It took the array by value, which could leave a copy of the caller's private-key bytes on the stack that the crate could not wipe. The loaded key is still returned by value, and a copy of it can remain on the stack as before. Thanks to @geraldhmt.
-- Serializing a private key wipes its working buffer. The C library borrows a loaded private key instead of moving it, so that the key is wiped where it was loaded. Zeroization stays best effort: copies the compiler makes when a value is moved can remain on the stack.
-- Signing writes its secret arrays in place. Before, some optimized builds left intermediate values on the stack after a signing call, and part of the private key can be computed from such a value and the signature.
+- `try_from_bytes` no longer copies the encoded key. It took the array by value, which could leave a copy of the caller's private-key bytes on the stack that the crate could not wipe. Thanks to @geraldhmt.
+- A call that handles a private key, a seed, a message or a digest overwrites the stack and the registers that it used before it returns, in Rust and in the C library. In a browser and in Node, `try_keygen`, `try_sign`, `try_multipart_sign` and `try_hash_sign` also overwrite the random bytes in the JavaScript buffer that `getrandom` keeps. Before, loading, generating or serializing a private key and `get_public_key` could leave a copy of the key or of parts of it on the stack until later calls overwrote it, and some optimized builds left intermediate values of signing there, from which, with the signature, part of the key can be computed. The new test `tests/wipe.rs` looks at what the calls leave. The README says how to use a key without leaving a copy of your own, and the examples now do so.
+- Python: a `Seed` or `PrivateKey` overwrites its memory with zeros when nothing refers to it any more. `sign`, `verify`, `hash_sign` and `hash_verify` no longer copy the message, context, digest and OID; before, each copy stayed in memory until Python's garbage collector ran, which can be thousands of calls later. The `bytes` that a caller passes in or gets back cannot be overwritten.
+- A call needs at most 128, 192 and 256 KiB of stack for ML-DSA-44, 65 and 87 in an optimized build. Before, key generation took up to 167, 246 and 358 KiB.
 - The hint bit in signing is computed without a comparison, which removes a branch on its value that remained on big-endian 64-bit PowerPC at opt-level 1.
 - Signing gives up after 821 attempts instead of 814. FIPS 204 Appendix C gives 814 as the lowest allowed limit; NIST's list of potential corrections (31 July 2026) gives 821. A valid key needs that many attempts only with negligible probability.
 - C library: a message, context, digest or OID length above `PTRDIFF_MAX`, such as `(size_t)-1`, returns `ML_DSA_NULL_PTR_ERROR`, as a null pointer with a nonzero length does; before, it could crash the program. On 32-bit targets this refuses a message of 2 GiB or more.
@@ -39,7 +40,6 @@ Breaking and hardening release. Keys, signatures and verification results are un
 ### Fixed
 - With the `dudect` measurement feature on, `dudect_keygen_sign_with_rng` no longer panics in builds with debug assertions.
 - Python: the example in the documentation raises an exception if a signature does not verify. Do not check a signature with `assert`, as the example did before: `python -O` removes it.
-- Python: `sign`, `verify`, `hash_sign` and `hash_verify` free their copy of the message, context, digest and OID when they return. Before, each copy stayed in memory until Python's garbage collector ran, which can be thousands of calls later.
 
 ## 0.5.2 (2026-12-20)
 

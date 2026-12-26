@@ -83,7 +83,7 @@ pub mod pre_hash {
 /// precomputed elements which improve signature performance.
 ///
 /// Implements the [`crate::traits::Signer`] and [`crate::traits::SerDes`] traits.
-#[derive(Clone, Zeroize, ZeroizeOnDrop)]
+#[derive(Zeroize)]
 #[repr(align(8))]
 pub struct PrivateKey<const K: usize, const L: usize> {
     pub(crate) rho: [u8; 32],
@@ -93,6 +93,32 @@ pub struct PrivateKey<const K: usize, const L: usize> {
     pub(crate) s_2_hat: [T; K],
     pub(crate) t_0_hat: [T; K],
 }
+
+
+impl<const K: usize, const L: usize> PrivateKey<K, L> {
+    /// For `Clone`, which also wipes the stack that this uses
+    pub(crate) fn copy(&self) -> Self {
+        PrivateKey {
+            rho: self.rho,
+            cap_k: self.cap_k,
+            tr: self.tr,
+            s_1_hat: self.s_1_hat.clone(),
+            s_2_hat: self.s_2_hat.clone(),
+            t_0_hat: self.t_0_hat.clone(),
+        }
+    }
+}
+
+
+// The registers too: a copy of the key or of its bytes goes through them
+impl<const K: usize, const L: usize> Drop for PrivateKey<K, L> {
+    fn drop(&mut self) {
+        self.zeroize();
+        crate::helpers::wipe_registers();
+    }
+}
+
+impl<const K: usize, const L: usize> ZeroizeOnDrop for PrivateKey<K, L> {}
 
 
 /// Public key specific to the target security parameter set that contains

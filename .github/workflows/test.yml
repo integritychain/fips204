@@ -63,9 +63,7 @@ jobs:
           targets: ${{ matrix.target }}
           components: rust-src
       - name: Build with assembly output and line tables
-        run: |
-          cargo build --target ${{ matrix.target }} --release --no-default-features --features "ml-dsa-44 ml-dsa-65 ml-dsa-87"
-          cargo build --target ${{ matrix.target }} --release --manifest-path .github/ct_sign/Cargo.toml
+        run: cargo build --target ${{ matrix.target }} --release --no-default-features --features "ml-dsa-44 ml-dsa-65 ml-dsa-87"
         env:
           RUSTFLAGS: "-Dwarnings --emit=asm"
           CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
@@ -73,11 +71,8 @@ jobs:
           CARGO_PROFILE_RELEASE_OPT_LEVEL: ${{ matrix.opt_level }}
       - name: No conditional branch at a sign-mask site
         run: |
-          for asm in target/${{ matrix.target }}/release/deps/fips204-*.s \
-              .github/ct_sign/target/${{ matrix.target }}/release/deps/ct_sign-*.s; do
-            python3 .github/scripts/ct_guard.py . "$asm" \
-              "$(rustc --print sysroot)/lib/rustlib/src/rust/library" 0
-          done
+          python3 .github/scripts/ct_guard.py . target/${{ matrix.target }}/release/deps/fips204-*.s \
+            "$(rustc --print sysroot)/lib/rustlib/src/rust/library" 0
 
 
   cargo_audit:
@@ -230,6 +225,16 @@ jobs:
         run: cargo test --release --target ${{ matrix.target }}
         env:
           RUSTFLAGS: "-Dwarnings -C overflow-checks=on"
+      # What a call leaves in memory depends on the compiler and the opt-level, and an unoptimized
+      # build needs more stack. The tests above run at opt-level 3.
+      - name: What calls leave in memory, and their stack use, at other opt-levels
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: |
+          grep -m1 -ow avx512f /proc/cpuinfo || true # tests/wipe.rs then reads its registers too
+          CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo test --target ${{ matrix.target }} --test stack --test wipe
+          for level in 1 2 s z; do
+            CARGO_PROFILE_RELEASE_OPT_LEVEL=$level cargo test --release --target ${{ matrix.target }} --test wipe
+          done
       # Debian's 32-bit autopkgtest compiles every target in the dev profile with -C debuginfo=2, and a
       # 32-bit rustc gets only about 3-4 GB. Cap memory the same way (Debian bug #1148395).
       - name: 32-bit compile memory (Debian autopkgtest settings)

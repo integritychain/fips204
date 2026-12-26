@@ -24,8 +24,8 @@ pub(crate) fn ntt<const KL: usize>(w: &[R; KL]) -> [T; KL] {
 
 
 /// As `ntt()`, with the output written in place. Signing uses this for its secrets: an array that is
-/// returned, or built by `from_fn()`, can leave a copy on the stack that nothing wipes. It is not
-/// inlined, so that its registers spill into a small frame that `challenge_times()` overwrites.
+/// returned, or built by `from_fn()`, can leave a copy on the stack until `wipe_after()` overwrites
+/// it. It is not inlined: with a copy of it in each caller, signing is no faster.
 #[inline(never)]
 pub(crate) fn ntt_into<const KL: usize>(w: &[R; KL], w_hat: &mut [T; KL]) {
     // 1: for j from 0 to 255 do

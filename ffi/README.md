@@ -15,7 +15,7 @@ The goals of this implementation are:
 security-related goals:
 
 - constant-time operations, at the source level (see the `fips204` README)
-- clean library RAM, best effort (the library wipes the secret buffers it uses before returning, but copies the compiler makes when a key is moved can remain on the stack)
+- no secrets left in memory: when a function returns, none is on the stack or in the registers that it used (the `fips204` README names the registers that it cannot reach; your own keys, seeds and messages are yours to wipe, for example with `explicit_bzero()`)
 
 non-goals are:
 
@@ -62,6 +62,14 @@ cbindgen). It includes `<stddef.h>` and `<stdint.h>` for portable size/integer t
 
 Compile C callers with something like `-I/path/to/ffi` (the directory that contains
 `fips204.h`).
+
+
+# Stack use
+
+The library allocates nothing on the heap, so its working data is on the caller's stack. In an
+optimized build a call needs at most 128, 192 and 256 KiB of stack for ML-DSA-44, 65 and 87. A
+thread can have less: on musl the default is 128 KiB. Give a thread that calls the library enough
+with `pthread_attr_setstacksize()`.
 
 
 # Shared library names (Linux ELF SONAME)

@@ -175,7 +175,7 @@ macro_rules! functionality {
         use crate::ntt;
         use crate::traits::{KeyGen, SerDes, Signer, Verifier};
         use crate::types;
-        use rand_core::CryptoRngCore;
+        use rand_core::{CryptoRngCore, RngCore};
 
         use crate::{D, Q};
         const BETA: i32 = TAU * ETA;
@@ -184,6 +184,17 @@ macro_rules! functionality {
         #[allow(clippy::integer_division_remainder_used)]
         const W1_LEN: usize = 32 * K * helpers::bit_length((Q - 1) / (2 * GAMMA2) - 1);
         const CTEST: bool = false; // When true, the logic goes into CT test mode
+
+        // How much stack `helpers::wipe_after()` overwrites, in 8-byte words. What an operation uses
+        // grows with the expanded private key. Signing also holds the matrix Â and hashes more, which
+        // takes the same for each parameter set. Each size is at least a tenth above the most that the
+        // work took, or by its compiled code can take, in any build that was checked.
+        const KEY: usize = size_of::<PrivateKey>() >> 3;
+        const MATRIX: usize = size_of::<[[types::T; L]; K]>() >> 3;
+        const WIPE_SIGN: usize = MATRIX + 6 * KEY + 2048;
+        const WIPE_GENERATE: usize = 8 * KEY;
+        const WIPE_LOAD: usize = 7 * KEY;
+        const WIPE_OTHER: usize = 6 * KEY;
 
 
         // ----- 'EXTERNAL' DATA TYPES -----
@@ -198,7 +209,7 @@ macro_rules! functionality {
         /// Implements the [`crate::traits::Signer`] and [`crate::traits::SerDes`] traits, and `Clone`,
         /// `Zeroize` and `ZeroizeOnDrop`: a key is wiped when it is dropped, and so is each clone. It
         /// has no `Debug` and no `==`.
-        // Note: #[derive(Zeroize, ZeroizeOnDrop)] is implemented on the underlying struct.
+        // Note: Zeroize, ZeroizeOnDrop and Drop are implemented on the underlying struct.
         pub type PrivateKey = crate::types::PrivateKey<K, L>;
 
 
@@ -246,7 +257,8 @@ macro_rules! functionality {
         /// let message = [0u8, 1, 2, 3, 4, 5, 6, 7];
         ///
         /// // Generate key pair and signature
-        /// let (pk1, sk) = ml_dsa_44::try_keygen()?;  // Generate both public and secret keys
+        /// let keys = ml_dsa_44::try_keygen();  // Generate both public and secret keys
+        /// let (pk1, sk) = keys.as_ref().map_err(|e| *e)?;
         /// let sig1 = sk.try_sign(&message, &[])?;  // Use the secret key to generate a message signature
         /// # }
         /// # Ok(())}
@@ -281,7 +293,8 @@ macro_rules! functionality {
         /// let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(123);
         ///
         /// // Generate key pair and signature
-        /// let (pk1, sk) = ml_dsa_44::try_keygen_with_rng(&mut rng)?;  // Generate both public and secret keys
+        /// let keys = ml_dsa_44::try_keygen_with_rng(&mut rng);  // Generate both public and secret keys
+        /// let (pk1, sk) = keys.as_ref().map_err(|e| *e)?;
         /// let sig1 = sk.try_sign_with_rng(&mut rng, &message, &[])?;  // Use the secret key to generate a message signature
         /// # }
         /// # Ok(())}
@@ -302,14 +315,26 @@ macro_rules! functionality {
             fn try_keygen_with_rng(
                 rng: &mut impl CryptoRngCore,
             ) -> Result<(PublicKey, PrivateKey), &'static str> {
-                let (pk, sk) = ml_dsa::key_gen::<CTEST, K, L, PK_LEN>(rng, ETA)?;
-                Ok((pk, sk))
+                KG::key_gen(rng.as_rngcore())
             }
 
             /// # Algorithm 1 in `KeyGen` trait
             fn keygen_from_seed(xi: &[u8; 32]) -> (Self::PublicKey, Self::PrivateKey) {
-                let (pk, sk) = ml_dsa::key_gen_internal::<CTEST, K, L, PK_LEN>(ETA, xi);
-                (pk, sk)
+                helpers::wipe_after::<WIPE_GENERATE, _>(|| {
+                    ml_dsa::key_gen_internal::<CTEST, K, L, PK_LEN>(ETA, xi)
+                })
+            }
+        }
+
+
+        impl KG {
+            /// Algorithm 1, for `try_keygen_with_rng()`
+            fn key_gen(rng: &mut dyn RngCore) -> Result<(PublicKey, PrivateKey), &'static str> {
+                helpers::wipe_after::<WIPE_GENERATE, _>(|| {
+                    // ξ is wiped when it goes out of scope, also after an error (FIPS 204 §3.6.3)
+                    let mut xi = zeroize::Zeroizing::new([0u8; 32]);
+                    ml_dsa::key_gen::<CTEST, K, L, PK_LEN>(rng, ETA, &mut xi)
+                })
             }
         }
 
@@ -343,25 +368,21 @@ macro_rules! functionality {
                 // 6: if rnd = NULL then
                 // 7:   return ⊥    ▷ return an error indication if random bit generation failed
                 // 8: end if
-                // rnd is wiped when it goes out of scope (FIPS 204 §3.6.3)
-                let mut rnd = zeroize::Zeroizing::new([0u8; 32]);
-                rng.try_fill_bytes(&mut rnd[..])
-                    .map_err(|_| "ML-DSA.Sign: random number generator failed")?;
+                let mut rnd = |rnd: &mut [u8]| {
+                    rng.try_fill_bytes(rnd)
+                        .map_err(|_| "ML-DSA.Sign: random number generator failed")
+                };
 
                 // 9:  (blank line in spec)
 
                 // 10: 𝑀 ′ ← BytesToBits(IntegerToBytes(0, 1) ∥ IntegerToBytes(|𝑐𝑡𝑥|, 1) ∥ 𝑐𝑡𝑥) ∥ 𝑀
                 // Note: step 6 of sign_internal() is done here, as µ ← H(BytesToBits(tr)||𝑀′, 64)
-                let mu =
-                    ml_dsa::mu(&[&self.tr, &[0u8], &[ctx.len().to_le_bytes()[0]], ctx], message);
+                let head = [&self.tr[..], &[0u8], &[ctx.len().to_le_bytes()[0]], ctx];
+                let mu = || ml_dsa::mu(&head, message);
 
                 // 11: 𝜎 ← ML-DSA.Sign_internal(𝑠𝑘, 𝑀 ′ , 𝑟𝑛𝑑)
-                let sig = ml_dsa::sign_internal::<CTEST, K, L, LAMBDA_DIV4, SIG_LEN, W1_LEN>(
-                    BETA, GAMMA1, GAMMA2, OMEGA, TAU, &self, &mu, &rnd,
-                )?;
-
                 // 12: return 𝜎
-                Ok(sig)
+                self.sign_with(&mut rnd, &mu)
             }
 
 
@@ -395,33 +416,50 @@ macro_rules! functionality {
                 // 6: if rnd = NULL then
                 // 7:   return ⊥    ▷ return an error indication if random bit generation failed
                 // 8: end if
-                // rnd is wiped when it goes out of scope (FIPS 204 §3.6.3)
-                let mut rnd = zeroize::Zeroizing::new([0u8; 32]);
-                rng.try_fill_bytes(&mut rnd[..])
-                    .map_err(|_| "HashML-DSA.Sign: random number generator failed")?;
+                let mut rnd = |rnd: &mut [u8]| {
+                    rng.try_fill_bytes(rnd)
+                        .map_err(|_| "HashML-DSA.Sign: random number generator failed")
+                };
 
                 // 9:  (blank line in spec)
                 // steps 10-22 are performed outside of this module
 
                 // 23: 𝑀 ′ ← BytesToBits(IntegerToBytes(1, 1) ∥ IntegerToBytes(|𝑐𝑡𝑥|, 1) ∥ 𝑐𝑡𝑥 ∥ OID ∥ PH𝑀 )
                 // Note: step 6 of sign_internal() is done here, as µ ← H(BytesToBits(tr)||𝑀′, 64)
-                let mu = ml_dsa::mu(
-                    &[&self.tr, &[1u8], &[ctx.len().to_le_bytes()[0]], ctx, hash_oid, hash],
-                    &[],
-                );
+                let head =
+                    [&self.tr[..], &[1u8], &[ctx.len().to_le_bytes()[0]], ctx, hash_oid, hash];
+                let mu = || ml_dsa::mu(&head, &[]);
 
                 // 24: 𝜎 ← ML-DSA.Sign_internal(𝑠𝑘, 𝑀 ′ , 𝑟𝑛𝑑)
-                let sig = ml_dsa::sign_internal::<CTEST, K, L, LAMBDA_DIV4, SIG_LEN, W1_LEN>(
-                    BETA, GAMMA1, GAMMA2, OMEGA, TAU, &self, &mu, &rnd,
-                )?;
-
                 // 25: return 𝜎
-                Ok(sig)
+                self.sign_with(&mut rnd, &mu)
             }
 
 
             // Documented in traits.rs
-            fn get_public_key(&self) -> Self::PublicKey { ml_dsa::private_to_public_key(&self) }
+            fn get_public_key(&self) -> Self::PublicKey {
+                helpers::wipe_after::<WIPE_OTHER, _>(|| ml_dsa::private_to_public_key(self))
+            }
+        }
+
+
+        impl PrivateKey {
+            /// Algorithm 7, with functions that give rnd and µ (step 6). `try_multipart_sign_with_rng`,
+            /// `try_hash_sign_with_rng` and the `sign_internal` and `sign_mu` hooks all end here.
+            fn sign_with(
+                &self, fill: &mut dyn FnMut(&mut [u8]) -> Result<(), &'static str>,
+                mu: &dyn Fn() -> [u8; 64],
+            ) -> Result<[u8; SIG_LEN], &'static str> {
+                helpers::wipe_after::<WIPE_SIGN, _>(|| {
+                    // rnd is wiped when it goes out of scope (FIPS 204 §3.6.3)
+                    let mut rnd = zeroize::Zeroizing::new([0u8; 32]);
+                    fill(&mut rnd[..])?;
+                    let mu = mu();
+                    ml_dsa::sign_internal::<CTEST, K, L, LAMBDA_DIV4, SIG_LEN, W1_LEN>(
+                        BETA, GAMMA1, GAMMA2, OMEGA, TAU, self, &mu, &rnd,
+                    )
+                })
+            }
         }
 
 
@@ -450,11 +488,11 @@ macro_rules! functionality {
 
                 // 5: 𝑀′ ← BytesToBits(IntegerToBytes(0, 1) ∥ IntegerToBytes(|ctx|, 1) ∥ ctx) ∥ 𝑀
                 // Note: step 7 of verify_internal() is done here, as µ ← H(BytesToBits(tr)||𝑀′, 64)
-                let mu =
-                    ml_dsa::mu(&[&self.tr, &[0u8], &[ctx.len().to_le_bytes()[0]], ctx], message);
+                let head = [&self.tr[..], &[0u8], &[ctx.len().to_le_bytes()[0]], ctx];
+                let mu = || ml_dsa::mu(&head, message);
 
                 // 6: return ML-DSA.Verify_internal(pk, 𝑀′, 𝜎)
-                self.verify_with_mu(&mu, sig)
+                self.verify_with(&mu, sig)
             }
 
             /// # Algorithm 5: `HashML-DSA.Verify(pk, 𝑀, 𝜎, ctx, PH)` on page 21.
@@ -485,24 +523,29 @@ macro_rules! functionality {
 
                 // 18: 𝑀′ ← BytesToBits(IntegerToBytes(1, 1) ∥ IntegerToBytes(|ctx|, 1) ∥ ctx ∥ OID ∥ PH𝑀 )
                 // Note: step 7 of verify_internal() is done here, as µ ← H(BytesToBits(tr)||𝑀′, 64)
-                let mu = ml_dsa::mu(
-                    &[&self.tr, &[1u8], &[ctx.len().to_le_bytes()[0]], ctx, hash_oid, hash],
-                    &[],
-                );
+                let head =
+                    [&self.tr[..], &[1u8], &[ctx.len().to_le_bytes()[0]], ctx, hash_oid, hash];
+                let mu = || ml_dsa::mu(&head, &[]);
 
                 // 19: return ML-DSA.Verify_internal(𝑝𝑘, 𝑀′ , 𝜎)
-                self.verify_with_mu(&mu, sig)
+                self.verify_with(&mu, sig)
             }
         }
 
 
         impl PublicKey {
-            /// Algorithm 8, with µ (step 7) given. `multipart_verify`, `hash_verify` and the
-            /// `verify_mu` hook all end here, so that they use the same parameters.
-            fn verify_with_mu(&self, mu: &[u8; 64], sig: &[u8; SIG_LEN]) -> bool {
-                ml_dsa::verify_internal::<K, L, LAMBDA_DIV4, SIG_LEN, W1_LEN>(
-                    BETA, GAMMA1, GAMMA2, OMEGA, TAU, self, mu, sig,
-                )
+            /// Algorithm 8, with a function that gives µ (step 7). `multipart_verify`, `hash_verify`
+            /// and the `verify_internal` and `verify_mu` hooks all end here, so that they use the same
+            /// parameters.
+            fn verify_with(&self, mu: &dyn Fn() -> [u8; 64], sig: &[u8; SIG_LEN]) -> bool {
+                // As a `usize`: the unused part of a register that holds a `bool` can contain other
+                // data, and the wipe saves that register on the stack
+                helpers::wipe_after::<WIPE_OTHER, _>(|| {
+                    let mu = mu();
+                    usize::from(ml_dsa::verify_internal::<K, L, LAMBDA_DIV4, SIG_LEN, W1_LEN>(
+                        BETA, GAMMA1, GAMMA2, OMEGA, TAU, self, &mu, sig,
+                    ))
+                }) == 1
             }
         }
 
@@ -530,9 +573,8 @@ macro_rules! functionality {
                 &self, rng: &mut impl CryptoRngCore, m: &[u8], hedged: bool,
             ) -> Result<[u8; SIG_LEN], &'static str> {
                 // 6: µ ← H(BytesToBits(tr)||𝑀′, 64)
-                let mu = ml_dsa::mu(&[&self.tr, m], &[]);
-                #[allow(deprecated)]
-                self.sign_mu(rng, &mu, hedged)
+                let head = [&self.tr[..], m];
+                self.sign_hook(rng, &|| ml_dsa::mu(&head, &[]), hedged)
             }
 
             /// Algorithm 7 from step 7 on, with the message representative µ given by the
@@ -548,15 +590,20 @@ macro_rules! functionality {
             pub fn sign_mu(
                 &self, rng: &mut impl CryptoRngCore, mu: &[u8; 64], hedged: bool,
             ) -> Result<[u8; SIG_LEN], &'static str> {
-                // rnd is wiped when it goes out of scope (FIPS 204 §3.6.3)
-                let mut rnd = zeroize::Zeroizing::new([0u8; 32]);
-                if hedged {
-                    rng.try_fill_bytes(&mut rnd[..])
-                        .map_err(|_| "ML-DSA.Sign_internal: random number generator failed")?;
-                }
-                ml_dsa::sign_internal::<CTEST, K, L, LAMBDA_DIV4, SIG_LEN, W1_LEN>(
-                    BETA, GAMMA1, GAMMA2, OMEGA, TAU, &self, mu, &rnd,
-                )
+                self.sign_hook(rng, &|| *mu, hedged)
+            }
+
+            fn sign_hook(
+                &self, rng: &mut impl CryptoRngCore, mu: &dyn Fn() -> [u8; 64], hedged: bool,
+            ) -> Result<[u8; SIG_LEN], &'static str> {
+                let mut rnd = |rnd: &mut [u8]| {
+                    if hedged {
+                        rng.try_fill_bytes(rnd)
+                            .map_err(|_| "ML-DSA.Sign_internal: random number generator failed")?;
+                    }
+                    Ok(())
+                };
+                self.sign_with(&mut rnd, mu)
             }
         }
 
@@ -574,9 +621,8 @@ macro_rules! functionality {
             #[must_use]
             pub fn verify_internal(&self, m: &[u8], sig: &[u8; SIG_LEN]) -> bool {
                 // 7: µ ← H(BytesToBits(tr)||𝑀′, 64)
-                let mu = ml_dsa::mu(&[&self.tr, m], &[]);
-                #[allow(deprecated)]
-                self.verify_mu(&mu, sig)
+                let head = [&self.tr[..], m];
+                self.verify_with(&|| ml_dsa::mu(&head, &[]), sig)
             }
 
             /// Algorithm 8 from step 8 on, with the message representative µ given by the
@@ -588,7 +634,7 @@ macro_rules! functionality {
             #[doc(hidden)]
             #[must_use]
             pub fn verify_mu(&self, mu: &[u8; 64], sig: &[u8; SIG_LEN]) -> bool {
-                self.verify_with_mu(mu, sig)
+                self.verify_with(&|| *mu, sig)
             }
         }
 
@@ -601,51 +647,64 @@ macro_rules! functionality {
 
 
             fn try_from_bytes(sk: &Self::ByteArray) -> Result<Self, &'static str> {
-                ml_dsa::expand_private::<K, L, PK_LEN, SK_LEN>(ETA, sk)
+                helpers::wipe_after::<WIPE_LOAD, _>(|| {
+                    ml_dsa::expand_private::<K, L, PK_LEN, SK_LEN>(ETA, sk)
+                })
             }
 
 
             fn to_bytes(&self) -> Self::Bytes {
-                // Extract the pre-computes
-                let PrivateKey { rho, cap_k, tr, s_1_hat, s_2_hat, t_0_hat } = self;
+                helpers::wipe_after::<WIPE_LOAD, _>(|| {
+                    // Extract the pre-computes
+                    let PrivateKey { rho, cap_k, tr, s_1_hat, s_2_hat, t_0_hat } = self;
 
-                // Inverse NTT, each coefficient first through `mont_reduce()`; see `inv_ntt()`
-                let s_1: [types::R; L] = ntt::inv_ntt(&core::array::from_fn(|l| {
-                    types::T(core::array::from_fn(|n| {
-                        helpers::mont_reduce(i64::from(s_1_hat[l].0[n]))
-                    }))
-                }));
-                // correct each coeff such that they are centered around 0
-                let s_1: [types::R; L] = core::array::from_fn(|l| {
-                    types::R(core::array::from_fn(|n| helpers::center_mod(s_1[l].0[n])))
-                });
+                    // Inverse NTT, each coefficient first through `mont_reduce()`; see `inv_ntt()`
+                    let s_1: [types::R; L] = ntt::inv_ntt(&core::array::from_fn(|l| {
+                        types::T(core::array::from_fn(|n| {
+                            helpers::mont_reduce(i64::from(s_1_hat[l].0[n]))
+                        }))
+                    }));
+                    // correct each coeff such that they are centered around 0
+                    let s_1: [types::R; L] = core::array::from_fn(|l| {
+                        types::R(core::array::from_fn(|n| helpers::center_mod(s_1[l].0[n])))
+                    });
 
-                let s_2: [types::R; K] = ntt::inv_ntt(&core::array::from_fn(|k| {
-                    types::T(core::array::from_fn(|n| {
-                        helpers::mont_reduce(i64::from(s_2_hat[k].0[n]))
-                    }))
-                }));
-                let s_2: [types::R; K] = core::array::from_fn(|k| {
-                    types::R(core::array::from_fn(|n| helpers::center_mod(s_2[k].0[n])))
-                });
+                    let s_2: [types::R; K] = ntt::inv_ntt(&core::array::from_fn(|k| {
+                        types::T(core::array::from_fn(|n| {
+                            helpers::mont_reduce(i64::from(s_2_hat[k].0[n]))
+                        }))
+                    }));
+                    let s_2: [types::R; K] = core::array::from_fn(|k| {
+                        types::R(core::array::from_fn(|n| helpers::center_mod(s_2[k].0[n])))
+                    });
 
 
-                let t_0: [types::R; K] = ntt::inv_ntt(&core::array::from_fn(|k| {
-                    types::T(core::array::from_fn(|n| {
-                        helpers::mont_reduce(i64::from(t_0_hat[k].0[n]))
-                    }))
-                }));
-                let t_0: [types::R; K] = core::array::from_fn(|k| {
-                    types::R(core::array::from_fn(|n| helpers::center_mod(t_0[k].0[n])))
-                });
+                    let t_0: [types::R; K] = ntt::inv_ntt(&core::array::from_fn(|k| {
+                        types::T(core::array::from_fn(|n| {
+                            helpers::mont_reduce(i64::from(t_0_hat[k].0[n]))
+                        }))
+                    }));
+                    let t_0: [types::R; K] = core::array::from_fn(|k| {
+                        types::R(core::array::from_fn(|n| helpers::center_mod(t_0[k].0[n])))
+                    });
 
-                // Encode into a local that is wiped when this function returns, and return a copy
-                // in a wrapper that wipes the bytes when the caller drops it
-                let mut sk = crate::Zeroizing::new([0u8; SK_LEN]);
-                encodings::sk_encode::<K, L, SK_LEN>(
-                    ETA, rho, cap_k, tr, &s_1, &s_2, &t_0, &mut sk,
-                );
-                crate::Zeroizing::new(*sk)
+                    // In a wrapper that wipes the bytes when the caller drops it
+                    let mut sk = crate::Zeroizing::new([0u8; SK_LEN]);
+                    encodings::sk_encode::<K, L, SK_LEN>(
+                        ETA, rho, cap_k, tr, &s_1, &s_2, &t_0, &mut sk,
+                    );
+                    sk
+                })
+            }
+        }
+
+
+        // Not derived, as a copy of the key would stay on the stack
+        impl Clone for PrivateKey {
+            fn clone(&self) -> Self { helpers::wipe_after::<WIPE_OTHER, _>(|| self.copy()) }
+
+            fn clone_from(&mut self, source: &Self) {
+                helpers::wipe_after::<WIPE_OTHER, _>(|| *self = source.copy());
             }
         }
 
@@ -821,8 +880,9 @@ macro_rules! functionality {
         pub fn dudect_keygen_sign_with_rng(
             rng: &mut impl CryptoRngCore, message: &[u8],
         ) -> Result<[u8; SIG_LEN], &'static str> {
-            let (_pk, sk) = ml_dsa::key_gen::<true, K, L, PK_LEN>(rng, ETA)?;
-            // rnd is wiped when it goes out of scope (FIPS 204 §3.6.3)
+            // ξ and rnd are wiped when they go out of scope (FIPS 204 §3.6.3)
+            let mut xi = zeroize::Zeroizing::new([0u8; 32]);
+            let (_pk, sk) = ml_dsa::key_gen::<true, K, L, PK_LEN>(rng.as_rngcore(), ETA, &mut xi)?;
             let mut rnd = zeroize::Zeroizing::new([0u8; 32]);
             rng.try_fill_bytes(&mut rnd[..]).map_err(|_| "Random number generator failed")?;
             // Pure ML-DSA framing of `message` with an empty context

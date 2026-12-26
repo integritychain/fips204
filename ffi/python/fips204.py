@@ -94,6 +94,11 @@ If that library is not installed in the expected path for libraries on
 your system, importing this module will fail.  For in-tree tests, set
 `FIPS204_PYTHON_TESTING_LIBRARY` to the built `libfips204.so`.
 
+A `Seed` or `PrivateKey` overwrites its memory with zeros when nothing
+refers to it any more.  A `bytes` object cannot be overwritten, so bytes
+that you pass in, or get from `bytes(private_key)`, can stay in memory
+after you have dropped them.
+
 This module should have reasonable type annotations and docstrings for
 the public interface.  If you discover a problem with type
 annotations, or see a way that this kind of documentation could be
@@ -127,7 +132,6 @@ __all__ = [
 import ctypes
 import ctypes.util
 import enum
-import secrets
 from typing import Tuple, Dict, Any, Union, Optional
 from abc import ABC
 import sys
@@ -161,7 +165,16 @@ for _short, _long in (
     HASH_OIDS[_short] = HASH_OIDS[_long]
 
 
-class _Seed(ctypes.Structure):
+class _Secret(ctypes.Structure):
+    """Zeroes its memory when nothing refers to it any more.
+
+    This is not done in Seed and PrivateKey: copy.copy() of one shares this memory."""
+
+    def __del__(self) -> None:
+        ctypes.memset(ctypes.byref(self), 0, ctypes.sizeof(self))
+
+
+class _Seed(_Secret):
     _fields_ = [("data", ctypes.c_uint8 * 32)]
 
 
@@ -176,17 +189,6 @@ class Err(enum.IntEnum):
     VERIFICATION_FAILURE = 7
 
 
-def _buf(data: bytes) -> Tuple[Optional[Any], int]:
-    """Array and length that keep embedded NUL bytes.
-
-    ctypes passes the array as a pointer. ctypes.cast() would also put it in a reference cycle,
-    which keeps it in memory until the garbage collector runs."""
-    if len(data) == 0:
-        return None, 0
-    raw = (ctypes.c_uint8 * len(data)).from_buffer_copy(data)
-    return raw, len(data)
-
-
 class Seed:
     """ML-DSA Seed
 
@@ -197,8 +199,11 @@ class Seed:
         """If initialized with None, the seed will be randomly populated."""
         self._seed = _Seed()
         if data is None:
-            # FIXME: perhaps use ml_dsa_populate_seed instead?
-            data = secrets.token_bytes(len(self._seed.data))
+            # The library fills the seed in place. secrets.token_bytes() would leave a copy.
+            ret = Err(_ML_DSA.populate_seed(ctypes.byref(self._seed)))
+            if ret is not Err.OK:
+                raise Exception(f"ml_dsa_populate_seed() returned {ret} ({ret.name})")
+            return
         if len(data) != len(self._seed.data):
             raise ValueError(
                 f"Expected {len(self._seed.data)} bytes, " f"got {len(data)}."
@@ -279,16 +284,14 @@ class PublicKey:
             return False  # FIPS 204 section 3.6.2: a signature of any other length is invalid
         for i in range(len(sig_param.data)):
             sig_param.data[i] = sig[i]
-        msg, msg_len = _buf(message)
-        ctx, ctx_len = _buf(context)
         ret = Err(
             self._ffi["verify"](
                 ctypes.byref(self._pubkey),
                 ctypes.byref(sig_param),
-                msg,
-                msg_len,
-                ctx,
-                ctx_len,
+                message,
+                len(message),
+                context,
+                len(context),
             )
         )
         if ret not in {Err.OK, Err.VERIFICATION_FAILURE}:
@@ -335,19 +338,16 @@ class PublicKey:
             return False  # FIPS 204 section 3.6.2: a signature of any other length is invalid
         for i in range(len(sig_param.data)):
             sig_param.data[i] = sig[i]
-        dig, dig_len = _buf(digest)
-        ctx, ctx_len = _buf(context)
-        oid, oid_len = _buf(hash_oid)
         ret = Err(
             self._ffi["hash_verify"](
                 ctypes.byref(self._pubkey),
                 ctypes.byref(sig_param),
-                dig,
-                dig_len,
-                ctx,
-                ctx_len,
-                oid,
-                oid_len,
+                digest,
+                len(digest),
+                context,
+                len(context),
+                hash_oid,
+                len(hash_oid),
             )
         )
         if ret not in {Err.OK, Err.VERIFICATION_FAILURE}:
@@ -431,15 +431,13 @@ class PrivateKey:
                 seed.data[i] = hedged[i]
         elif hedged is not True:
             raise TypeError(f"hedged must be bool, Seed or bytes, got {type(hedged)}")
-        msg, msg_len = _buf(message)
-        ctx, ctx_len = _buf(context)
         ret = Err(
             self._ffi["sign"](
                 ctypes.byref(self._privkey),
-                msg,
-                msg_len,
-                ctx,
-                ctx_len,
+                message,
+                len(message),
+                context,
+                len(context),
                 None if hedged is True else ctypes.byref(seed),
                 ctypes.byref(sig),
             )
@@ -505,18 +503,15 @@ class PrivateKey:
                 seed.data[i] = hedged[i]
         elif hedged is not True:
             raise TypeError(f"hedged must be bool, Seed or bytes, got {type(hedged)}")
-        dig, dig_len = _buf(digest)
-        ctx, ctx_len = _buf(context)
-        oid, oid_len = _buf(hash_oid)
         ret = Err(
             self._ffi["hash_sign"](
                 ctypes.byref(self._privkey),
-                dig,
-                dig_len,
-                ctx,
-                ctx_len,
-                oid,
-                oid_len,
+                digest,
+                len(digest),
+                context,
+                len(context),
+                hash_oid,
+                len(hash_oid),
                 None if hedged is True else ctypes.byref(seed),
                 ctypes.byref(sig),
             )
@@ -559,6 +554,10 @@ class _ML_DSA:
             )
         lib = ctypes.CDLL(libname)
 
+    populate_seed = lib.ml_dsa_populate_seed
+    populate_seed.argtypes = [ctypes.POINTER(_Seed)]
+    populate_seed.restype = ctypes.c_uint8
+
     # use Any below because i don't know how to specify the type of the FuncPtr
     ffi: Dict[int, Dict[str, Any]] = {}
 
@@ -569,7 +568,7 @@ class _ML_DSA:
             class _PublicKey(ctypes.Structure):
                 _fields_ = [("data", ctypes.c_uint8 * cls.params[level]["PUBKEY_SIZE"])]
 
-            class _PrivateKey(ctypes.Structure):
+            class _PrivateKey(_Secret):
                 _fields_ = [
                     ("data", ctypes.c_uint8 * cls.params[level]["PRIVKEY_SIZE"])
                 ]
@@ -577,6 +576,7 @@ class _ML_DSA:
             class _Signature(ctypes.Structure):
                 _fields_ = [("data", ctypes.c_uint8 * cls.params[level]["SIG_SIZE"])]
 
+            # A c_char_p argument points to the bytes of the caller, without a copy
             ffi: Dict[str, Any] = {}
 
             ffi["keygen_from_seed"] = cls.lib[f"ml_dsa_{level}_keygen_from_seed"]
@@ -590,9 +590,9 @@ class _ML_DSA:
             ffi["sign"] = cls.lib[f"ml_dsa_{level}_sign_with_seed"]
             ffi["sign"].argtypes = [
                 ctypes.POINTER(_PrivateKey),
-                ctypes.POINTER(ctypes.c_uint8),
+                ctypes.c_char_p,
                 ctypes.c_size_t,
-                ctypes.POINTER(ctypes.c_uint8),
+                ctypes.c_char_p,
                 ctypes.c_size_t,
                 ctypes.POINTER(_Seed),
                 ctypes.POINTER(_Signature),
@@ -602,11 +602,11 @@ class _ML_DSA:
             ffi["hash_sign"] = cls.lib[f"ml_dsa_{level}_hash_sign_with_seed"]
             ffi["hash_sign"].argtypes = [
                 ctypes.POINTER(_PrivateKey),
-                ctypes.POINTER(ctypes.c_uint8),
+                ctypes.c_char_p,
                 ctypes.c_size_t,
-                ctypes.POINTER(ctypes.c_uint8),
+                ctypes.c_char_p,
                 ctypes.c_size_t,
-                ctypes.POINTER(ctypes.c_uint8),
+                ctypes.c_char_p,
                 ctypes.c_size_t,
                 ctypes.POINTER(_Seed),
                 ctypes.POINTER(_Signature),
@@ -617,9 +617,9 @@ class _ML_DSA:
             ffi["verify"].argtypes = [
                 ctypes.POINTER(_PublicKey),
                 ctypes.POINTER(_Signature),
-                ctypes.POINTER(ctypes.c_uint8),
+                ctypes.c_char_p,
                 ctypes.c_size_t,
-                ctypes.POINTER(ctypes.c_uint8),
+                ctypes.c_char_p,
                 ctypes.c_size_t,
             ]
             ffi["verify"].restype = ctypes.c_uint8
@@ -628,11 +628,11 @@ class _ML_DSA:
             ffi["hash_verify"].argtypes = [
                 ctypes.POINTER(_PublicKey),
                 ctypes.POINTER(_Signature),
-                ctypes.POINTER(ctypes.c_uint8),
+                ctypes.c_char_p,
                 ctypes.c_size_t,
-                ctypes.POINTER(ctypes.c_uint8),
+                ctypes.c_char_p,
                 ctypes.c_size_t,
-                ctypes.POINTER(ctypes.c_uint8),
+                ctypes.c_char_p,
                 ctypes.c_size_t,
             ]
             ffi["hash_verify"].restype = ctypes.c_uint8

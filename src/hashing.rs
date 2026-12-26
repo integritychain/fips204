@@ -1,7 +1,7 @@
 // This file implements functionality from FIPS 204 section 7.3 Pseudorandom Sampling
 
 use crate::conversion::{bit_unpack, coeff_from_half_byte, coeff_from_three_bytes};
-use crate::helpers::{bit_length, is_in_range};
+use crate::helpers::{bit_length, is_in_range, mat_vec_mul_into};
 use crate::types::{R, R0, T, T0};
 use core::mem::needs_drop;
 use sha3::digest::core_api::{Buffer, ExtendableOutputCore, UpdateCore, XofReaderCore};
@@ -42,8 +42,7 @@ pub(crate) fn h256_xof_two(v: &[&[u8]], w: &[&[u8]]) -> impl XofReader {
 /// in `ExpandMask`. As in `fips203`, it absorbs through the `core_api`, with no wrapper to move or
 /// copy, so that the block buffer (which keeps the unprocessed tail of the input) and each squeezed
 /// block can be wiped (FIPS 204 §3.6.3). The Keccak state is wiped on drop by the sha3 `zeroize`
-/// feature. Callers follow it with `scrub_hash_stack()`, so it must not be inlined.
-#[inline(never)]
+/// feature, and the copies that sha3 makes on the stack are overwritten by `wipe_after()`.
 pub(crate) fn shake256_wiped(inputs: &[&[u8]], out: &mut [u8]) {
     let mut core = Shake256Core::default();
     let mut buffer = Buffer::<Shake256Core>::default();
@@ -57,21 +56,6 @@ pub(crate) fn shake256_wiped(inputs: &[&[u8]], out: &mut [u8]) {
         chunk.copy_from_slice(&block[..chunk.len()]);
         block.as_mut_slice().zeroize();
     }
-}
-
-
-/// Overwrites the stack area that `shake256_wiped()` or `rej_bounded_poly()` just used. sha3 0.10
-/// returns each squeezed block by value and permutes on stack copies of the state, so its own frames
-/// can still hold secret-derived bytes that no wipe in this crate can reach (FIPS 204 §3.6.3). It is
-/// called from the same frame as the hash function, so this frame overlays the hash's. Signing also
-/// uses it for the registers that its arithmetic spilled; see `challenge_times()`.
-#[inline(never)]
-pub(crate) fn scrub_hash_stack() {
-    // 3.5 KiB, wiped a word at a time. It covers the hash frames of an optimized build (at most
-    // 3.2 KiB, in `rej_bounded_poly()`), but not those of an unoptimized one.
-    let mut area = [0u64; 448];
-    area.zeroize();
-    let _ = core::hint::black_box(&area);
 }
 
 
@@ -216,9 +200,7 @@ pub(crate) fn rej_ntt_poly<const CTEST: bool>(rhos: &[&[u8]]) -> T {
 /// **Output**: A polynomial `a ∈ R`.
 ///
 /// `ρ` holds the secret ρ′, so this squeezes as `shake256_wiped()` does, wiping the block buffer
-/// and each squeezed block (FIPS 204 §3.6.3). The caller follows it with `scrub_hash_stack()`, so
-/// it must not be inlined.
-#[inline(never)]
+/// and each squeezed block (FIPS 204 §3.6.3).
 pub(crate) fn rej_bounded_poly<const CTEST: bool>(eta: i32, rhos: &[&[u8]]) -> R {
     debug_assert_eq!(rhos.iter().map(|&i| i.len()).sum::<usize>(), 66, "Alg 31: bad rho size");
     let mut a = R0;
@@ -298,11 +280,11 @@ pub(crate) fn rej_bounded_poly<const CTEST: bool>(eta: i32, rhos: &[&[u8]]) -> R
 /// such that this logic becomes constant-time.
 ///
 /// **Input**: `ρ ∈ B^{32}`. <br>
-/// **Output**: Matrix `cap_a_hat ∈ 𝑇_𝑞^{𝑘×ℓ}`
+/// **Output**: Matrix `cap_a_hat ∈ 𝑇_𝑞^{𝑘×ℓ}`, written in place to save stack
 #[allow(clippy::cast_possible_truncation)] // s and r as u8
 pub(crate) fn expand_a<const CTEST: bool, const K: usize, const L: usize>(
-    rho: &[u8; 32],
-) -> [[T; L]; K] {
+    rho: &[u8; 32], cap_a_hat: &mut [[T; L]; K],
+) {
     // 1: for r from 0 to k − 1 do
     // 2:   for s from 0 to ℓ − 1 do
     // 3:     rho′ ← rho || IntegerToBytes(s, 1) || IntegerToBytes(r, 1)
@@ -310,17 +292,24 @@ pub(crate) fn expand_a<const CTEST: bool, const K: usize, const L: usize>(
     // 5:   end for
     // 6: end for
 
-    let cap_a_hat: [[T; L]; K] = core::array::from_fn(|r| {
-        core::array::from_fn(|s| rej_ntt_poly::<CTEST>(&[&rho[..], &[s as u8], &[r as u8]]))
-    });
-    cap_a_hat
+    for (r, row) in cap_a_hat.iter_mut().enumerate() {
+        for (s, a_hat) in row.iter_mut().enumerate() {
+            *a_hat = rej_ntt_poly::<CTEST>(&[&rho[..], &[s as u8], &[r as u8]]);
+        }
+    }
 }
 
 
-/// Row `r` of the matrix that `expand_a()` gives, for a caller that needs one row at a time.
+/// Adds row `r` of `Â ∘ u_hat`, for `Â ← ExpandA(ρ)`, to `w_hat`, as `mat_vec_mul_into()` does. The
+/// matrix is sampled one element at a time, so that it is never on the stack as a whole.
 #[allow(clippy::cast_possible_truncation)] // s and r as u8
-pub(crate) fn expand_a_row<const L: usize>(rho: &[u8; 32], r: usize) -> [T; L] {
-    core::array::from_fn(|s| rej_ntt_poly::<false>(&[&rho[..], &[s as u8], &[r as u8]]))
+pub(crate) fn expand_a_mul<const CTEST: bool, const L: usize>(
+    rho: &[u8; 32], r: usize, u_hat: &[T; L], w_hat: &mut [T; 1],
+) {
+    for (s, u) in u_hat.iter().enumerate() {
+        let a_hat = rej_ntt_poly::<CTEST>(&[&rho[..], &[s as u8], &[r as u8]]);
+        mat_vec_mul_into(&[[a_hat]], core::array::from_ref(u), w_hat);
+    }
 }
 
 
@@ -335,31 +324,26 @@ pub(crate) fn expand_a_row<const L: usize>(rho: &[u8; 32], r: usize) -> [T; L] {
 /// **Output**: Vectors `s1`, `s2` of polynomials in `R`.
 #[allow(clippy::cast_possible_truncation)] // r and r+L
 pub(crate) fn expand_s<const CTEST: bool, const K: usize, const L: usize>(
-    eta: i32, rho: &[u8; 64],
-) -> ([R; L], [R; K]) {
+    eta: i32, rho: &[u8; 64], s1: &mut [R; L], s2: &mut [R; K],
+) {
     //
     // 1: for r from 0 to ℓ − 1 do
     // 2: s1[r] ← RejBoundedPoly(ρ || IntegerToBytes(r, 2))
     // 3: end for
-    let s1: [R; L] = core::array::from_fn(|r| {
-        let s = rej_bounded_poly::<CTEST>(eta, &[rho, &[r as u8], &[0]]);
-        scrub_hash_stack();
-        s
-    });
+    for (r, s) in s1.iter_mut().enumerate() {
+        *s = rej_bounded_poly::<CTEST>(eta, &[rho, &[r as u8], &[0]]);
+    }
 
     // 4: for r from 0 to k − 1 do
     // 5: s2[r] ← RejBoundedPoly(ρ || IntegerToBytes(r + ℓ, 2))
     // 6: end for
-    let s2: [R; K] = core::array::from_fn(|r| {
-        let s = rej_bounded_poly::<CTEST>(eta, &[rho, &[(r + L) as u8], &[0]]);
-        scrub_hash_stack();
-        s
-    });
+    for (r, s) in s2.iter_mut().enumerate() {
+        *s = rej_bounded_poly::<CTEST>(eta, &[rho, &[(r + L) as u8], &[0]]);
+    }
 
     // 7: return (s_1 , s_2)
     debug_assert!(s1.iter().all(|r| is_in_range(r, eta, eta)), "Alg 33: s1 out of range");
     debug_assert!(s2.iter().all(|r| is_in_range(r, eta, eta)), "Alg 33: s2 out of range");
-    (s1, s2)
 }
 
 
@@ -384,7 +368,6 @@ pub(crate) fn expand_mask<const L: usize>(gamma1: i32, rho: &[u8; 64], mu: u16, 
 
         // 4: v ← H(rho′, 32*c)    ▷ rho′ and v are secret (FIPS 204 §3.6.3)
         shake256_wiped(&[rho, &n.to_le_bytes()], &mut v[..]);
-        scrub_hash_stack();
 
         // 5: y[r] ← BitUnpack(v, γ_1 − 1, γ_1)
         bit_unpack(&v[0..32 * c], gamma1 - 1, gamma1, &mut y[r as usize]);

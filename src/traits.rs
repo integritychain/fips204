@@ -3,7 +3,6 @@
 #[cfg(feature = "default-rng")]
 use rand_core::OsRng;
 use rand_core::{CryptoRng, CryptoRngCore, RngCore};
-use zeroize::{Zeroize, ZeroizeOnDrop};
 
 
 // The traits below are sealed: code outside this crate can use them, but cannot implement them, so
@@ -14,6 +13,9 @@ pub(crate) mod sealed {
 
 
 /// The `KeyGen` trait defines methods for generating public and private key pairs.
+///
+/// Keep the result where it is returned and borrow the private key from it, as in the examples: a
+/// move, for example by `?` or `unwrap()`, can leave a copy of the key behind that nothing wipes.
 ///
 /// This trait is sealed: it cannot be implemented outside this crate.
 pub trait KeyGen: sealed::Sealed {
@@ -44,14 +46,15 @@ pub trait KeyGen: sealed::Sealed {
     /// let message = [0u8, 1, 2, 3, 4, 5, 6, 7];
     ///
     /// // Generate key pair and signature
-    /// let (pk, sk) = ml_dsa_44::KG::try_keygen()?; // Generate both public and secret keys
+    /// let keys = ml_dsa_44::KG::try_keygen(); // Generate both public and secret keys
+    /// let (pk, sk) = keys.as_ref().map_err(|e| *e)?;
     /// let sig = sk.try_sign(&message, &[])?; // Use the secret key to generate a message signature
     /// # }
     /// # Ok(())}
     /// ```
     #[cfg(feature = "default-rng")]
     fn try_keygen() -> Result<(Self::PublicKey, Self::PrivateKey), &'static str> {
-        Self::try_keygen_with_rng(&mut OsRng)
+        Self::try_keygen_with_rng(&mut SystemRng)
     }
 
 
@@ -77,7 +80,8 @@ pub trait KeyGen: sealed::Sealed {
     /// let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(123);
     ///
     /// // Generate key pair and signature
-    /// let (pk, sk) = ml_dsa_44::KG::try_keygen_with_rng(&mut rng)?;  // Generate both public and secret keys
+    /// let keys = ml_dsa_44::KG::try_keygen_with_rng(&mut rng);  // Generate both public and secret keys
+    /// let (pk, sk) = keys.as_ref().map_err(|e| *e)?;
     /// let sig = sk.try_sign_with_rng(&mut rng, &message, &[])?;  // Use the secret key to generate a message signature
     /// # }
     /// # Ok(())}
@@ -106,7 +110,7 @@ pub trait KeyGen: sealed::Sealed {
     /// let message = [0u8, 1, 2, 3, 4, 5, 6, 7];
     ///
     /// // Generate key pair from the seed, then form a deterministic signature
-    /// let (pk, sk) = ml_dsa_44::KG::keygen_from_seed(&xi);
+    /// let (pk, sk) = &ml_dsa_44::KG::keygen_from_seed(&xi);
     /// let sig = sk.try_sign_with_seed(&[0u8; 32], &message, &[])?;
     ///
     /// let res = pk.verify(&message, &sig, &[]);
@@ -155,7 +159,8 @@ pub trait Signer: sealed::Sealed {
     /// let message = [0u8, 1, 2, 3, 4, 5, 6, 7];
     ///
     /// // Generate key pair and signature
-    /// let (pk, sk) = ml_dsa_65::KG::try_keygen()?; // Generate both public and secret keys
+    /// let keys = ml_dsa_65::KG::try_keygen(); // Generate both public and secret keys
+    /// let (pk, sk) = keys.as_ref().map_err(|e| *e)?;
     /// let sig = sk.try_sign(&message, &[])?; // Use the secret key to generate a message signature
     /// let v = pk.verify(&message, &sig, &[]); // Use the public to verify message signature
     /// assert!(v);
@@ -164,7 +169,7 @@ pub trait Signer: sealed::Sealed {
     /// ```
     #[cfg(feature = "default-rng")]
     fn try_sign(&self, message: &[u8], ctx: &[u8]) -> Result<Self::Signature, &'static str> {
-        self.try_sign_with_rng(&mut OsRng, message, ctx)
+        self.try_sign_with_rng(&mut SystemRng, message, ctx)
     }
 
 
@@ -192,7 +197,8 @@ pub trait Signer: sealed::Sealed {
     /// let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(123);
     ///
     /// // Generate key pair and signature
-    /// let (pk, sk) = ml_dsa_65::KG::try_keygen_with_rng(&mut rng)?;  // Generate both public and secret keys
+    /// let keys = ml_dsa_65::KG::try_keygen_with_rng(&mut rng);  // Generate both public and secret keys
+    /// let (pk, sk) = keys.as_ref().map_err(|e| *e)?;
     /// let sig = sk.try_sign_with_rng(&mut rng, &message, &[])?;  // Use the secret key to generate a message signature
     /// let v = pk.verify(&message, &sig, &[]); // Use the public to verify message signature
     /// assert!(v);
@@ -231,7 +237,8 @@ pub trait Signer: sealed::Sealed {
     /// let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(123);
     ///
     /// // Generate key pair and signature
-    /// let (pk, sk) = ml_dsa_65::KG::try_keygen_with_rng(&mut rng)?;  // Generate both public and secret keys
+    /// let keys = ml_dsa_65::KG::try_keygen_with_rng(&mut rng);  // Generate both public and secret keys
+    /// let (pk, sk) = keys.as_ref().map_err(|e| *e)?;
     /// let sig = sk.try_sign_with_seed(&[0u8;32], &message, &[])?;  // Use the secret key to generate a message signature
     /// let v = pk.verify(&message, &sig, &[]); // Use the public to verify message signature
     /// assert!(v);
@@ -241,7 +248,7 @@ pub trait Signer: sealed::Sealed {
     fn try_sign_with_seed(
         &self, seed: &[u8; 32], message: &[u8], ctx: &[u8],
     ) -> Result<Self::Signature, &'static str> {
-        self.try_sign_with_rng(&mut DummyRng { data: *seed }, message, ctx)
+        self.try_sign_with_rng(&mut DummyRng { data: seed }, message, ctx)
     }
 
 
@@ -265,7 +272,8 @@ pub trait Signer: sealed::Sealed {
     ///
     /// let (header, body) = ([0u8, 1, 2], [3u8, 4, 5, 6, 7]);
     ///
-    /// let (pk, sk) = ml_dsa_65::KG::try_keygen()?; // Generate both public and secret keys
+    /// let keys = ml_dsa_65::KG::try_keygen(); // Generate both public and secret keys
+    /// let (pk, sk) = keys.as_ref().map_err(|e| *e)?;
     /// let sig = sk.try_multipart_sign(&[&header, &body], &[])?; // Sign the two parts in order
     /// assert!(pk.multipart_verify(&[&header, &body], &sig, &[]));
     /// assert!(pk.verify(&[0u8, 1, 2, 3, 4, 5, 6, 7], &sig, &[])); // The message in one piece
@@ -276,7 +284,7 @@ pub trait Signer: sealed::Sealed {
     fn try_multipart_sign(
         &self, message: &[&[u8]], ctx: &[u8],
     ) -> Result<Self::Signature, &'static str> {
-        self.try_multipart_sign_with_rng(&mut OsRng, message, ctx)
+        self.try_multipart_sign_with_rng(&mut SystemRng, message, ctx)
     }
 
 
@@ -299,7 +307,8 @@ pub trait Signer: sealed::Sealed {
     /// let (header, body) = ([0u8, 1, 2], [3u8, 4, 5, 6, 7]);
     /// let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(123);
     ///
-    /// let (pk, sk) = ml_dsa_65::KG::try_keygen_with_rng(&mut rng)?;
+    /// let keys = ml_dsa_65::KG::try_keygen_with_rng(&mut rng);
+    /// let (pk, sk) = keys.as_ref().map_err(|e| *e)?;
     /// let sig = sk.try_multipart_sign_with_rng(&mut rng, &[&header, &body], &[])?;
     /// assert!(pk.multipart_verify(&[&header, &body], &sig, &[]));
     /// # }
@@ -327,7 +336,7 @@ pub trait Signer: sealed::Sealed {
     ///
     /// let (header, body) = ([0u8, 1, 2], [3u8, 4, 5, 6, 7]);
     ///
-    /// let (pk, sk) = ml_dsa_65::KG::keygen_from_seed(&[1u8; 32]);
+    /// let (pk, sk) = &ml_dsa_65::KG::keygen_from_seed(&[1u8; 32]);
     /// let sig = sk.try_multipart_sign_with_seed(&[0u8; 32], &[&header, &body], &[])?;
     /// // The same bytes as signing the joined message with the same seed
     /// assert_eq!(sig, sk.try_sign_with_seed(&[0u8; 32], &[0u8, 1, 2, 3, 4, 5, 6, 7], &[])?);
@@ -338,7 +347,7 @@ pub trait Signer: sealed::Sealed {
     fn try_multipart_sign_with_seed(
         &self, seed: &[u8; 32], message: &[&[u8]], ctx: &[u8],
     ) -> Result<Self::Signature, &'static str> {
-        self.try_multipart_sign_with_rng(&mut DummyRng { data: *seed }, message, ctx)
+        self.try_multipart_sign_with_rng(&mut DummyRng { data: seed }, message, ctx)
     }
 
 
@@ -371,7 +380,8 @@ pub trait Signer: sealed::Sealed {
     /// let digest = Sha512::digest(message); // The caller hashes the message
     ///
     /// // Generate key pair and signature
-    /// let (pk, sk) = ml_dsa_65::KG::try_keygen()?; // Generate both public and secret keys
+    /// let keys = ml_dsa_65::KG::try_keygen();  // Generate both public and secret keys
+    /// let (pk, sk) = keys.as_ref().map_err(|e| *e)?;
     /// let sig = sk.try_hash_sign(&digest, &[], &pre_hash::SHA2_512)?; // Use the secret key to sign the digest
     /// let v = pk.hash_verify(&digest, &sig, &[], &pre_hash::SHA2_512); // Use the public key to verify the digest signature
     /// assert!(v);
@@ -382,7 +392,7 @@ pub trait Signer: sealed::Sealed {
     fn try_hash_sign(
         &self, hash: &[u8], ctx: &[u8], hash_oid: &[u8],
     ) -> Result<Self::Signature, &'static str> {
-        self.try_hash_sign_with_rng(&mut OsRng, hash, ctx, hash_oid)
+        self.try_hash_sign_with_rng(&mut SystemRng, hash, ctx, hash_oid)
     }
 
 
@@ -417,7 +427,8 @@ pub trait Signer: sealed::Sealed {
     /// let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(123);
     ///
     /// // Generate key pair and signature
-    /// let (pk, sk) = ml_dsa_65::KG::try_keygen_with_rng(&mut rng)?;  // Generate both public and secret keys
+    /// let keys = ml_dsa_65::KG::try_keygen_with_rng(&mut rng);  // Generate both public and secret keys
+    /// let (pk, sk) = keys.as_ref().map_err(|e| *e)?;
     /// let sig = sk.try_hash_sign_with_rng(&mut rng, &digest, &[], &pre_hash::SHA2_512)?;  // Use the secret key to sign the digest
     /// let v = pk.hash_verify(&digest, &sig, &[], &pre_hash::SHA2_512); // Use the public key to verify the digest signature
     /// assert!(v);
@@ -461,7 +472,8 @@ pub trait Signer: sealed::Sealed {
     /// let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(123);
     ///
     /// // Generate key pair and signature
-    /// let (pk, sk) = ml_dsa_65::KG::try_keygen_with_rng(&mut rng)?;  // Generate both public and secret keys
+    /// let keys = ml_dsa_65::KG::try_keygen_with_rng(&mut rng);  // Generate both public and secret keys
+    /// let (pk, sk) = keys.as_ref().map_err(|e| *e)?;
     /// let sig = sk.try_hash_sign_with_seed(&[0u8;32], &digest, &[], &pre_hash::SHA2_512)?;  // Use the secret key to sign the digest
     /// let v = pk.hash_verify(&digest, &sig, &[], &pre_hash::SHA2_512); // Use the public key to verify the digest signature
     /// assert!(v);
@@ -471,7 +483,7 @@ pub trait Signer: sealed::Sealed {
     fn try_hash_sign_with_seed(
         &self, seed: &[u8; 32], hash: &[u8], ctx: &[u8], hash_oid: &[u8],
     ) -> Result<Self::Signature, &'static str> {
-        self.try_hash_sign_with_rng(&mut DummyRng { data: *seed }, hash, ctx, hash_oid)
+        self.try_hash_sign_with_rng(&mut DummyRng { data: seed }, hash, ctx, hash_oid)
     }
 
 
@@ -485,11 +497,11 @@ pub trait Signer: sealed::Sealed {
     /// use fips204::ml_dsa_65; // Could also be ml_dsa_44 or ml_dsa_87.
     /// use fips204::traits::{KeyGen, Signer};
     ///
-    /// let (pk1, sk) = ml_dsa_65::KG::keygen_from_seed(&[0u8; 32]);
+    /// let (pk1, sk) = &ml_dsa_65::KG::keygen_from_seed(&[0u8; 32]);
     ///
     /// // The public key can be derived from the secret key
     /// let pk2 = sk.get_public_key();
-    /// assert_eq!(pk1, pk2);
+    /// assert_eq!(*pk1, pk2);
     /// # }
     /// # Ok(())
     /// # }
@@ -499,13 +511,12 @@ pub trait Signer: sealed::Sealed {
 }
 
 // This is for the deterministic signing functions
-// It holds a copy of the signing seed rnd, so it wipes itself on drop (FIPS 204 §3.6.3).
-#[derive(Zeroize, ZeroizeOnDrop)]
-struct DummyRng {
-    data: [u8; 32],
+// It borrows the signing seed rnd, so that it adds no copy (FIPS 204 §3.6.3).
+struct DummyRng<'a> {
+    data: &'a [u8; 32],
 }
 
-impl RngCore for DummyRng {
+impl RngCore for DummyRng<'_> {
     fn next_u32(&mut self) -> u32 { unimplemented!() }
 
     fn next_u64(&mut self) -> u64 { unimplemented!() }
@@ -513,12 +524,38 @@ impl RngCore for DummyRng {
     fn fill_bytes(&mut self, _out: &mut [u8]) { unimplemented!() }
 
     fn try_fill_bytes(&mut self, out: &mut [u8]) -> Result<(), rand_core::Error> {
-        out.copy_from_slice(&self.data);
+        out.copy_from_slice(self.data);
         Ok(())
     }
 }
 
-impl CryptoRng for DummyRng {}
+impl CryptoRng for DummyRng<'_> {}
+
+// This is for the functions that take neither a random generator nor a seed
+#[cfg(feature = "default-rng")]
+struct SystemRng;
+
+#[cfg(feature = "default-rng")]
+impl RngCore for SystemRng {
+    fn next_u32(&mut self) -> u32 { unimplemented!() }
+
+    fn next_u64(&mut self) -> u64 { unimplemented!() }
+
+    fn fill_bytes(&mut self, _out: &mut [u8]) { unimplemented!() }
+
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> Result<(), rand_core::Error> {
+        OsRng.try_fill_bytes(out)?;
+        // In a browser and in Node, `getrandom` passes the bytes through a JavaScript buffer of its
+        // own, where they stay. Others overwrite them there; this crate never draws more than 32.
+        if cfg!(all(target_family = "wasm", target_os = "unknown")) {
+            OsRng.try_fill_bytes(&mut [0u8; 32])?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "default-rng")]
+impl CryptoRng for SystemRng {}
 
 
 /// The Verifier trait is implemented for `PublicKey` on each of the security parameter sets.
@@ -547,7 +584,8 @@ pub trait Verifier: sealed::Sealed {
     /// let message = [0u8, 1, 2, 3, 4, 5, 6, 7];
     ///
     /// // Generate key pair and signature
-    /// let (pk, sk) = ml_dsa_65::KG::try_keygen()?; // Generate both public and secret keys
+    /// let keys = ml_dsa_65::KG::try_keygen(); // Generate both public and secret keys
+    /// let (pk, sk) = keys.as_ref().map_err(|e| *e)?;
     /// let sig = sk.try_sign(&message, &[])?; // Use the secret key to generate a message signature
     /// let v = pk.verify(&message, &sig, &[]); // Use the public to verify message signature
     /// assert!(v);
@@ -574,7 +612,7 @@ pub trait Verifier: sealed::Sealed {
     ///
     /// let (header, body) = ([0u8, 1, 2], [3u8, 4, 5, 6, 7]);
     ///
-    /// let (pk, sk) = ml_dsa_65::KG::keygen_from_seed(&[1u8; 32]);
+    /// let (pk, sk) = &ml_dsa_65::KG::keygen_from_seed(&[1u8; 32]);
     /// let sig = sk.try_sign_with_seed(&[0u8; 32], &[0u8, 1, 2, 3, 4, 5, 6, 7], &[])?;
     /// assert!(pk.multipart_verify(&[&header, &body], &sig, &[]));
     /// # }
@@ -606,7 +644,8 @@ pub trait Verifier: sealed::Sealed {
     /// let digest = Sha512::digest(message); // The caller hashes the message
     ///
     /// // Generate key pair and signature
-    /// let (pk, sk) = ml_dsa_65::KG::try_keygen()?; // Generate both public and secret keys
+    /// let keys = ml_dsa_65::KG::try_keygen();  // Generate both public and secret keys
+    /// let (pk, sk) = keys.as_ref().map_err(|e| *e)?;
     /// let sig = sk.try_hash_sign(&digest, &[], &pre_hash::SHA2_512)?; // Use the secret key to sign the digest
     /// let v = pk.hash_verify(&digest, &sig, &[], &pre_hash::SHA2_512); // Use the public key to verify the digest signature
     /// assert!(v);
@@ -666,7 +705,8 @@ pub trait SerDes: sealed::Sealed {
     /// let message = [0u8, 1, 2, 3, 4, 5, 6, 7];
     ///
     /// // Generate key pair and signature
-    /// let (pk, sk) = ml_dsa_65::KG::try_keygen()?; // Generate both public and secret keys
+    /// let keys = ml_dsa_65::KG::try_keygen(); // Generate both public and secret keys
+    /// let (pk, sk) = keys.as_ref().map_err(|e| *e)?;
     /// let pk_bytes = pk.to_bytes(); // Serialize the public key
     /// let sk_bytes = sk.to_bytes(); // Serialize the private key
     /// # }
@@ -683,6 +723,8 @@ pub trait SerDes: sealed::Sealed {
     /// For a public key only the length is checked, so any bytes load. For some, such as all zeros,
     /// anyone can make signatures that verify: take public keys only from an authenticated source.
     ///
+    /// Borrow a private key from the result, as in the example. Moving it out can leave a copy.
+    ///
     /// # Errors
     /// Returns an error on malformed input.
     ///
@@ -695,12 +737,14 @@ pub trait SerDes: sealed::Sealed {
     /// use fips204::traits::{KeyGen, SerDes, Signer, Verifier};
     ///
     /// // Generate key pair and signature
-    /// let (pk, sk) = ml_dsa_87::try_keygen()?; // Generate both public and secret keys
+    /// let keys = ml_dsa_87::try_keygen(); // Generate both public and secret keys
+    /// let (pk, sk) = keys.as_ref().map_err(|e| *e)?;
     /// let pk_bytes = pk.to_bytes(); // Serialize the public key
     /// let sk_bytes = sk.to_bytes(); // Serialize the private key
     /// let pk2 = ml_dsa_87::PublicKey::try_from_bytes(&pk_bytes)?;
-    /// let sk2 = ml_dsa_87::PrivateKey::try_from_bytes(&sk_bytes)?;
-    /// assert_eq!(pk, pk2);
+    /// let loaded = ml_dsa_87::PrivateKey::try_from_bytes(&sk_bytes);
+    /// let sk2 = loaded.as_ref().map_err(|e| *e)?;
+    /// assert_eq!(*pk, pk2);
     /// # }
     /// # Ok(())}
     /// ```

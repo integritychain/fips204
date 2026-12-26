@@ -34,7 +34,8 @@ use fips204::traits::{SerDes, Signer, Verifier};
 let message = [0u8, 1, 2, 3, 4, 5, 6, 7];
 
 // Generate key pair and signature
-let (pk1, sk) = ml_dsa_44::try_keygen()?;  // Generate both public and secret keys
+let keys = ml_dsa_44::try_keygen();  // Generate both public and secret keys
+let (pk1, sk) = keys.as_ref().map_err(|e| *e)?;  // Borrow them: a move would leave a copy of the secret key
 let sig = sk.try_sign(&message, &[])?;  // Use the secret key to generate a message signature
 
 // Serialize then send the public key, message and signature
@@ -90,17 +91,26 @@ The Rust [Documentation][docs-link] lives under each **Module** corresponding to
   `keygen_from_seed` and `try_sign_with_seed` take 32 random bytes from any generator.
 * Keys: `try_from_bytes` takes the encoded key by reference to an array of exactly the right
   length, so the call does not copy the caller's array, and `to_bytes` returns private-key bytes
-  in `Zeroizing`, which wipes them when dropped. Zeroization is best effort: the crate wipes the
-  secret buffers it uses, but copies the compiler makes when a value is moved (a key returned
-  from a function, a `Zeroizing` moved into `Ok(..)`) can remain on the stack, and the caller's
-  own copies are the caller's to wipe. In particular, a call that loads or generates a private
-  key, serializes it or derives its public key can leave a copy of it, or of parts of it, in
-  stack memory that is no longer in use, until later calls overwrite it. A caller that keeps the
-  `Result` of `try_from_bytes` and borrows the key from it, where `?` or `unwrap` would move the
-  key out, leaves no copy of its own. Where you can, store the 32-byte seed instead of the
-  private key and rebuild the key with `keygen_from_seed`: it is less to protect, and there is
+  in `Zeroizing`, which wipes them when dropped. Where you can, store the 32-byte seed instead of
+  the private key and rebuild the key with `keygen_from_seed`: it is less to protect, and there is
   no encoded key to parse. `try_from_bytes` rejects a private key whose parts do not agree: it
   recomputes `t0` and `tr` from ρ, `s1` and `s2`.
+* Secrets in memory: a call that handles a private key, a seed, a message or a digest overwrites
+  the stack and the registers that it used before it returns (FIPS 204 section 3.6.3), and a
+  `PrivateKey` overwrites itself when it is dropped. How much stack a call uses depends on the
+  compiler, so the crate overwrites more than any tested build used. The test `tests/wipe.rs`
+  looks at what the calls leave on the stack and, on x86-64 and 64-bit Arm, in the registers; run it
+  for your own target, compiler and profile. Safe Rust does not reach every register: the vector
+  registers of processors other than x86 and Arm, and the mask registers of AVX-512 and SVE, can
+  keep parts of the last values. Your own copies are yours to wipe, and a move is a copy: `?`,
+  `unwrap()` and destructuring can leave a private key where it was before. So keep the result of
+  the call and borrow the key from it, as the example above does. A random generator that you pass
+  to a `_with_rng` function can keep the bytes that it gave (`OsRng` does in a browser), and from
+  those of key generation anyone can make the key. No library can reach the copies that an operating
+  system makes, as in swap space or a core dump.
+* Stack: in an optimized build a call needs at most 128, 192 and 256 KiB of stack for ML-DSA-44, 65
+  and 87, and in an unoptimized build up to twice as much. A thread can have less: on musl a C
+  thread has 128 KiB by default.
 * `try_multipart_sign`, its `_with_rng` and `_with_seed` forms, and `multipart_verify` take a
   message as a list of parts (`&[&[u8]]`) and hash them in order without joining them. The result
   is the ordinary signature of the joined message; where one part ends and the next begins is not

@@ -1,5 +1,6 @@
-use crate::types::{R, T, T0};
+use crate::types::{R, T};
 use crate::{HALF_Q, Q, ZETA};
+use zeroize::Zeroize;
 
 // Some arith routines leverage dilithium https://github.com/PQClean/PQClean/tree/master/crypto_sign
 
@@ -18,6 +19,98 @@ macro_rules! ensure {
 }
 
 pub(crate) use ensure; // make available throughout crate
+
+
+/// Returns the result of `work`, and then overwrites the stack and the registers that `work` used,
+/// also after an error or a panic (FIPS 204 §3.6.3).
+///
+/// A value that holds a secret is wiped where it lies when it goes out of scope, but the compiler
+/// leaves copies elsewhere: where a value was before it was moved, and where a register was saved. So
+/// every public function that is given or makes a secret does its work in here, and returns what this
+/// function returns. The result then goes straight to the caller's memory; a variable in between
+/// would leave a copy above the part that is overwritten.
+///
+/// A function that calls this must not be generic, so that this crate compiles both `work` and the
+/// wipe, with the same settings. A generic function is compiled with the program that calls it. An
+/// unoptimized program would then use more stack for `work` than the optimized wipe overwrites. And
+/// it must not read a secret before: `work` gets a function that draws random bytes, not the bytes.
+///
+/// `WORDS` is the number of 8-byte words that an optimized build overwrites; see `wipe_stack()`.
+pub(crate) fn wipe_after<const WORDS: usize, T>(work: impl FnOnce() -> T) -> T {
+    // Neither is inlined, so that `work` lies below this function, where the wipe reaches. The array
+    // keeps it below the first words there too, where the wipe has its own saved registers.
+    #[inline(never)]
+    fn below<T>(work: impl FnOnce() -> T) -> T {
+        let mut gap = [0u64; 32];
+        let _ = core::hint::black_box(&mut gap);
+        run(work)
+    }
+    #[inline(never)]
+    fn run<T>(work: impl FnOnce() -> T) -> T { work() }
+
+    let _wipe = Wipe::<WORDS>;
+    below(work)
+}
+
+
+/// Overwrites the registers, and the stack below the function that holds it, when it is dropped
+struct Wipe<const WORDS: usize>;
+
+impl<const WORDS: usize> Drop for Wipe<WORDS> {
+    fn drop(&mut self) {
+        wipe_registers();
+        wipe_stack::<WORDS>();
+    }
+}
+
+
+/// Overwrites the registers. Parts of secrets stay in them, and other code can put those in memory:
+/// the dynamic linker saves all registers on the stack when a program first calls a function of a
+/// shared library, and so does a signal.
+#[inline(never)]
+pub(crate) fn wipe_registers() {
+    // To rotate this many variables takes every register that can hold them. They are read and used
+    // one by one, or else the compiler packs several into one register. It runs the first rounds
+    // outside of the loop, so there are more.
+    macro_rules! rotate {
+        ($zero:literal, $first:ident $($next:ident)+) => {
+            let mut $first = *core::hint::black_box(&$zero);
+            $(let mut $next = *core::hint::black_box(&$zero);)+
+            let mut rounds = 8;
+            while core::hint::black_box(rounds) > 0 {
+                ($first, $($next),+) = ($($next),+, $first);
+                rounds -= 1;
+            }
+            let _ = core::hint::black_box($first);
+            $(let _ = core::hint::black_box($next);)+
+        };
+    }
+    rotate!(0f64, a b c d e f g h i j k l m n o p q r s t u v w x y z aa bb cc dd ee ff);
+    rotate!(0usize, a b c d e f g h i j k l m n o p q r s t u v w x y z aa bb cc dd ee ff);
+    // A multiplication can use a register that the loops above leave out: for small Arm processors it
+    // calls a function of the compiler's library
+    let zero = core::hint::black_box(0i64);
+    let _ = core::hint::black_box(zero.wrapping_mul(zero));
+    // On processors with AVX-512, `memcpy` of the C library has registers of its own
+    let (zeros, mut copy, len) = ([0u64; 128], [0u64; 128], core::hint::black_box(128));
+    copy[..len].copy_from_slice(&core::hint::black_box(&zeros)[..len]);
+    let _ = core::hint::black_box(&copy);
+}
+
+
+/// Overwrites the stack below the function that calls it
+// An optimized build puts these two arrays, which are never in use together, in the same place. An
+// unoptimized build gives every variable its own, so its functions use more stack; for the same
+// reason it here overwrites twice as much.
+#[inline(never)]
+fn wipe_stack<const WORDS: usize>() {
+    {
+        let mut first = [0u64; WORDS];
+        let _ = core::hint::black_box(&mut first);
+    }
+    let mut second = [0u64; WORDS];
+    second.zeroize();
+}
 
 
 /// Ensure all coefficients of polynomial `w` are within -lo to +hi (inclusive)
@@ -87,17 +180,7 @@ pub(crate) fn center_mod(m: i32) -> i32 {
 
 /// # Algorithm 48: `MatrixVectorNTT(M_hat, v_hat)` on page 46.
 /// Matrix by vector multiplication: `w_hat` = `A_hat` mul `u_hat`, times 2^−32; see `inv_ntt()`.
-#[must_use]
-pub(crate) fn mat_vec_mul<const K: usize, const L: usize>(
-    a_hat: &[[T; L]; K], u_hat: &[T; L],
-) -> [T; K] {
-    let mut w_hat = [T0; K];
-    mat_vec_mul_into(a_hat, u_hat, &mut w_hat);
-    w_hat
-}
-
-
-/// As `mat_vec_mul()`, with the result added to `w_hat`, which starts at zero; see `ntt_into()`.
+/// The result is added to `w_hat`, which starts at zero; see `ntt_into()`.
 #[inline(never)]
 pub(crate) fn mat_vec_mul_into<const K: usize, const L: usize>(
     a_hat: &[[T; L]; K], u_hat: &[T; L], w_hat: &mut [T; K],

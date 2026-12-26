@@ -51,6 +51,7 @@ macro_rules! parameter_set {
         mod $pc {
             use crate::ret;
             use crate::ml_dsa_seed;
+            use rand_core::{OsRng, RngCore};
 
             #[repr(C)]
             pub struct c_private_key {
@@ -76,18 +77,22 @@ macro_rules! parameter_set {
                     return ret::NULL_PTR_ERROR;
                 };
 
-                let (pubkey, privkey) = match seed {
-                    None => { let Ok((pubkey, privkey)) =
-                              fips204::$pc::KG::try_keygen() else {
-                                  return ret::KEYGEN_ERROR;
-                              };
-                              (pubkey, privkey)
-                    },
-                    Some(seed) => fips204::$pc::KG::keygen_from_seed(&seed.data),
+                // The caller's seed, or a random one that is wiped on return
+                let mut random = fips204::Zeroizing::new([0u8; 32]);
+                let xi = if let Some(seed) = seed {
+                    &seed.data
+                } else {
+                    if OsRng.try_fill_bytes(&mut random[..]).is_err() {
+                        return ret::KEYGEN_ERROR;
+                    }
+                    &*random
                 };
+                // The keys are borrowed, not moved, so that the private key is wiped where it was made
+                let (pubkey, privkey) = &fips204::$pc::KG::keygen_from_seed(xi);
 
                 public_out.data = pubkey.to_bytes();
-                private_out.data = *privkey.to_bytes();
+                // An assignment could go through a copy on the stack
+                private_out.data.copy_from_slice(&privkey.to_bytes()[..]);
                 ret::OK
             }
 

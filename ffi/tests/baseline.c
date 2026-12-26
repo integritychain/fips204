@@ -1,3 +1,4 @@
+#include <pthread.h>
 #include <stdio.h>
 #include <string.h>
 #include <fips204.h>
@@ -13,19 +14,20 @@ _Static_assert (sizeof(MLDSA_public_key) == TABLE_2(1312, 1952, 2592), "public k
 _Static_assert (sizeof(MLDSA_signature) == TABLE_2(2420, 3309, 4627), "signature size");
 _Static_assert (sizeof(ml_dsa_seed) == 32, "seed size");
 
-int main(int argc, const char **argv) {
-  MLDSA_public_key pub;
-  MLDSA_private_key priv;
-  MLDSA_public_key pub_2;
-  MLDSA_private_key priv_2;
-  MLDSA_public_key otherpub;
-  MLDSA_signature sig;
-  MLDSA_signature sig_2;
+static int run (void) {
+  /* static, to leave the stack to the library */
+  static MLDSA_public_key pub;
+  static MLDSA_private_key priv;
+  static MLDSA_public_key pub_2;
+  static MLDSA_private_key priv_2;
+  static MLDSA_public_key otherpub;
+  static MLDSA_signature sig;
+  static MLDSA_signature sig_2;
   ml_dsa_seed seed = { { 0 } };
   ml_dsa_seed seed_2 = { { 0 } };
   ml_dsa_err err;
-  MLDSA_public_key pub_weird;
-  MLDSA_private_key priv_weird;
+  static MLDSA_public_key pub_weird;
+  static MLDSA_private_key priv_weird;
 
   const uint8_t msg[] = "wfwfwf";
   const uint8_t ctx[] = "testing";
@@ -301,4 +303,21 @@ int main(int argc, const char **argv) {
   }
 
   return 0;
+}
+
+static void *thread (void *ret) {
+  *(int *) ret = run ();
+  return NULL;
+}
+
+/* Everything runs on a thread with just the stack that README.md asks for. */
+int main (void) {
+  const size_t kib = MLDSA_size == 44 ? 128 : MLDSA_size == 65 ? 192 : 256;
+  int ret = 1;
+  pthread_attr_t attr;
+  pthread_t t;
+  if (pthread_attr_init (&attr) || pthread_attr_setstacksize (&attr, kib * 1024)
+      || pthread_create (&t, &attr, thread, &ret) || pthread_join (t, NULL))
+    fprintf (stderr, "no thread\n");
+  return ret;
 }

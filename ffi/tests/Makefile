@@ -88,7 +88,7 @@ run-%: % $(ADDITIONAL_RUN_DEPENDS)
 	$(RUN_PREFIX) ./$<
 
 baseline-%: baseline.c ../fips204.h
-	$(CC) -o $@ -g -D MLDSA_size=$* $(foreach v, $(FRAMES),-D MLDSA_$(v)=ml_dsa_$*_$(v)) -Werror -Wall -pedantic $< -Wall $(COMPILE_FLAGS) -lfips204
+	$(CC) -o $@ -g -pthread -D MLDSA_size=$* $(foreach v, $(FRAMES),-D MLDSA_$(v)=ml_dsa_$*_$(v)) -Werror -Wall -pedantic $< -Wall $(COMPILE_FLAGS) -lfips204
 
 nist-tests.c:  nist-tests-template.c generate-nist.py
 	./generate-nist.py $(FIPS204_NIST_VECTORS) > $@.tmp

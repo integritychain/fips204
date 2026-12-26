@@ -10,8 +10,6 @@ FIPS204_PYTHON_TESTING_LIBRARY=../../target/debug/libfips204.so PYTHONPATH=. pyt
 from __future__ import annotations
 
 import fips204
-import ctypes
-import gc
 import gzip
 import json
 import re
@@ -392,7 +390,7 @@ for kt in (fips204.ML_DSA_44, fips204.ML_DSA_65, fips204.ML_DSA_87):
     assert not pub.hash_verify(priv.hash_sign(b"digest", oid), b"", oid)
     # With an empty OID nothing verifies, not even a signature of the empty message.
     assert not pub.hash_verify(priv.sign(b""), b"", b""), f"{kt.__name__}: an empty OID"
-    # The binding passes an empty message to the library as a null pointer with length 0.
+    # The empty message is not the message of one zero byte.
     assert pub.verify(priv.sign(b""), b""), f"{kt.__name__}: the empty message"
     assert not pub.verify(priv.sign(b""), b"\0"), f"{kt.__name__}: zero byte accepted"
     # A signature one byte short or long is invalid (FIPS 204 section 3.6.2). The library is given
@@ -440,10 +438,25 @@ sig = priv.sign(msg)
 assert pub.verify(sig, msg), "a message of 16 MiB and one byte"
 assert not pub.verify(sig, msg[:-1] + b"\0"), "the last byte is not signed"
 
-# A call frees its copies of the message, digest, context and OID when it returns, and leaves
-# none to a later garbage collection.
-gc.collect()
-assert pub.verify(priv.sign(b"m", b"c"), b"m", b"c")
-assert pub.hash_verify(priv.hash_sign(b"m", oid, b"c"), b"m", oid, b"c")
-copies = [o for o in gc.get_objects() if isinstance(o, ctypes.Array)]
-assert not copies, "a copy is kept after the call"
+# The library is given the caller's own message, digest and context. A copy would stay in memory.
+msg, dig, ctx = b"message", bytes(32), b"context"
+sig, hash_sig = priv.sign(msg, ctx), priv.hash_sign(dig, oid, ctx)
+for name, call, given in (
+    ("sign", lambda: priv.sign(msg, ctx), msg),
+    ("verify", lambda: pub.verify(sig, msg, ctx), msg),
+    ("hash_sign", lambda: priv.hash_sign(dig, oid, ctx), dig),
+    ("hash_verify", lambda: pub.hash_verify(hash_sig, dig, oid, ctx), dig),
+):
+    function, args = pub._ffi[name], []
+    pub._ffi[name] = lambda *a: args.extend(a) or function(*a)
+    call()
+    pub._ffi[name] = function
+    for data in (given, ctx):
+        assert any(a is data for a in args), f"{name}() copies {data!r}"
+
+# A seed or private key zeroes its memory when nothing refers to it any more. Here a bytearray
+# lends the memory, so that it can still be read then.
+for secret in (fips204.Seed()._seed, priv._privkey):
+    memory = bytearray(secret)
+    type(secret).from_buffer(memory)
+    assert not any(memory), f"{type(secret).__name__} is not zeroed"
