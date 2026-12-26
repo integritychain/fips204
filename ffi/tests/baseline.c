@@ -6,6 +6,13 @@
 #include <sha2.h>
 #endif
 
+/* FIPS 204, Table 2: the sizes of private keys, public keys and signatures. A seed has 32 bytes. */
+#define TABLE_2(s44, s65, s87) (MLDSA_size == 44 ? s44 : MLDSA_size == 65 ? s65 : s87)
+_Static_assert (sizeof(MLDSA_private_key) == TABLE_2(2560, 4032, 4896), "private key size");
+_Static_assert (sizeof(MLDSA_public_key) == TABLE_2(1312, 1952, 2592), "public key size");
+_Static_assert (sizeof(MLDSA_signature) == TABLE_2(2420, 3309, 4627), "signature size");
+_Static_assert (sizeof(ml_dsa_seed) == 32, "seed size");
+
 int main(int argc, const char **argv) {
   MLDSA_public_key pub;
   MLDSA_private_key priv;
@@ -160,6 +167,49 @@ int main(int argc, const char **argv) {
     return 6;
   }
 
+  /* Each of these fails in another place in the library, and must return that error, not 0. */
+#define MUST_FAIL(want, call) do { \
+    if ((err = call) != want) { \
+      fprintf (stderr, "%s should have returned %d, got %d\n", #call, want, err); \
+      return 1; \
+    } \
+  } while (0)
+  MUST_FAIL (ML_DSA_NULL_PTR_ERROR, MLDSA_get_public_key (NULL, &otherpub));
+  MUST_FAIL (ML_DSA_NULL_PTR_ERROR, MLDSA_verify (NULL, &sig, msg, msglen, ctx, ctxlen));
+  MUST_FAIL (ML_DSA_NULL_PTR_ERROR, MLDSA_hash_verify (NULL, &sig, msg, msglen, ctx, ctxlen, ctx, ctxlen));
+  MUST_FAIL (ML_DSA_NULL_PTR_ERROR, MLDSA_hash_sign (NULL, msg, msglen, ctx, ctxlen, ctx, ctxlen, &sig_2));
+
+  /* A context over 255 bytes is refused, not cut to 255 bytes or to its length mod 256. */
+  MUST_FAIL (ML_DSA_SIGN_ERROR, MLDSA_sign (&priv, msg, msglen, pub.data, 256, &sig_2));
+  MUST_FAIL (ML_DSA_SIGN_ERROR, MLDSA_sign_deterministic (&priv, msg, msglen, pub.data, 256, &sig_2));
+  MUST_FAIL (ML_DSA_SIGN_ERROR, MLDSA_hash_sign (&priv, pub.data, 32, pub.data, 256, ML_DSA_SHA2_256, sizeof(ML_DSA_SHA2_256), &sig_2));
+  MUST_FAIL (ML_DSA_SIGN_ERROR, MLDSA_hash_sign_deterministic (&priv, pub.data, 32, pub.data, 256, ML_DSA_SHA2_256, sizeof(ML_DSA_SHA2_256), &sig_2));
+  for (size_t n = 0; n < 256; n += 255) { /* signatures for the first n bytes */
+    if (MLDSA_sign (&priv, msg, msglen, pub.data, n, &sig)
+        || MLDSA_hash_sign (&priv, pub.data, 32, pub.data, n, ML_DSA_SHA2_256, sizeof(ML_DSA_SHA2_256), &sig_2))
+      return 2;
+    MUST_FAIL (ML_DSA_VERIFICATION_FAILURE, MLDSA_verify (&pub, &sig, msg, msglen, pub.data, 256));
+    MUST_FAIL (ML_DSA_VERIFICATION_FAILURE,
+               MLDSA_hash_verify (&pub, &sig_2, pub.data, 32, pub.data, 256, ML_DSA_SHA2_256, sizeof(ML_DSA_SHA2_256)));
+  }
+
+  /* A length above PTRDIFF_MAX, such as -1 converted to size_t, cannot be a buffer's. */
+  MUST_FAIL (ML_DSA_NULL_PTR_ERROR, MLDSA_sign (&priv, msg, SIZE_MAX, ctx, ctxlen, &sig_2));
+  MUST_FAIL (ML_DSA_NULL_PTR_ERROR, MLDSA_verify (&pub, &sig, msg, (size_t)PTRDIFF_MAX + 1, ctx, ctxlen));
+  MUST_FAIL (ML_DSA_NULL_PTR_ERROR, MLDSA_verify (&pub, &sig, msg, msglen, ctx, SIZE_MAX));
+  MUST_FAIL (ML_DSA_NULL_PTR_ERROR, MLDSA_hash_sign (&priv, msg, (size_t)PTRDIFF_MAX + 1, ctx, ctxlen, ctx, ctxlen, &sig_2));
+  MUST_FAIL (ML_DSA_NULL_PTR_ERROR, MLDSA_hash_verify (&pub, &sig, msg, msglen, ctx, ctxlen, ctx, SIZE_MAX));
+
+  /* The empty message signs and verifies, and with length 0 the pointer does not matter. */
+  if ((err = MLDSA_sign (&priv, NULL, 0, ctx, ctxlen, &sig))
+      || (err = MLDSA_verify (&pub, &sig, msg, 0, ctx, ctxlen))
+      || (err = MLDSA_sign (&priv, msg, 0, ctx, ctxlen, &sig_2))
+      || (err = MLDSA_verify (&pub, &sig_2, NULL, 0, ctx, ctxlen))) {
+    fprintf (stderr, "the empty message should sign and verify (got %d)\n", err);
+    return 1;
+  }
+  MUST_FAIL (ML_DSA_VERIFICATION_FAILURE, MLDSA_verify (&pub, &sig, (const uint8_t[]) { 0 }, 1, ctx, ctxlen)); /* one zero byte */
+
 #ifdef HAVE_LIBMD
   {
     /* just test with SHA2_224 for now */
@@ -220,5 +270,35 @@ int main(int argc, const char **argv) {
   } 
 #endif
   
+  /* The header's inline functions are functions, not macros, so each has an address. keygen, sign
+     and hash_sign take fresh randomness each time, so two calls differ; deterministic ones agree. */
+  {
+    const uint8_t digest[32] = { 0 };
+    ml_dsa_err (*keygen) (MLDSA_public_key *, MLDSA_private_key *) = MLDSA_keygen;
+    ml_dsa_err (*sign[2]) (const MLDSA_private_key *, const uint8_t *, size_t, const uint8_t *, size_t,
+                           MLDSA_signature *) = { MLDSA_sign_deterministic, MLDSA_sign };
+    ml_dsa_err (*hash_sign[2]) (const MLDSA_private_key *, const uint8_t *, size_t, const uint8_t *,
+                                size_t, const uint8_t *, size_t, MLDSA_signature *)
+      = { MLDSA_hash_sign_deterministic, MLDSA_hash_sign };
+
+    if (keygen (&pub_2, &priv_2) || keygen (&otherpub, &priv_2) || !memcmp (&pub_2, &otherpub, sizeof(pub))) {
+      fprintf (stderr, "two keygen calls gave the same key\n");
+      return 1;
+    }
+    for (int hedged = 0; hedged < 2; hedged++) {
+      int differ;
+      if (sign[hedged] (&priv, msg, msglen, ctx, ctxlen, &sig) || sign[hedged] (&priv, msg, msglen, ctx, ctxlen, &sig_2))
+        return 2;
+      differ = memcmp (&sig, &sig_2, sizeof(sig)) != 0;
+      if (hash_sign[hedged] (&priv, digest, sizeof(digest), ctx, ctxlen, ML_DSA_SHA2_256, sizeof(ML_DSA_SHA2_256), &sig)
+          || hash_sign[hedged] (&priv, digest, sizeof(digest), ctx, ctxlen, ML_DSA_SHA2_256, sizeof(ML_DSA_SHA2_256), &sig_2))
+        return 2;
+      if (differ != hedged || (memcmp (&sig, &sig_2, sizeof(sig)) != 0) != hedged) {
+        fprintf (stderr, "two %s signatures should %s\n", hedged ? "hedged" : "deterministic", hedged ? "differ" : "agree");
+        return 1;
+      }
+    }
+  }
+
   return 0;
 }

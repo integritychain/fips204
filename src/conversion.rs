@@ -62,7 +62,7 @@ pub(crate) fn coeff_from_three_bytes<const CTEST: bool>(b: [u8; 3]) -> Result<i3
 
 
 /// # Algorithm 15: `CoeffFromHalfByte(b)` on page 30.
-/// Generates an element of `{−η, −η + 1, ... , η} ∪ {⊥}` for n ∈ {2, 4}.
+/// Generates an element of `{−η, −η + 1, ... , η} ∪ {⊥}` for η ∈ {2, 4}.
 ///
 /// This function is used during keygen to sample the secret `s_1` and `s_2`, so its timing may
 /// show only whether `b` is rejected, and not the value of a coefficient. To support constant-time
@@ -75,10 +75,12 @@ pub(crate) fn coeff_from_three_bytes<const CTEST: bool>(b: [u8; 3]) -> Result<i3
 /// **Output**: An integer between `−η` and `η`, or `⊥`.
 ///
 /// # Errors
-/// Returns an error `⊥` on when eta = 4 and b > 8 for rejection sampling. (panics on b > 15)
+/// Returns an error `⊥` when eta = 2 and b = 15, or eta = 4 and b > 8, for rejection sampling.
+/// (A debug build panics on b > 15.)
 pub(crate) fn coeff_from_half_byte<const CTEST: bool>(
     eta: i32, b: u8,
 ) -> Result<i32, &'static str> {
+    #[allow(clippy::integer_division_remainder_used)]
     const M5: i32 = ((1i32 << 24) / 5) + 1;
     debug_assert!((eta == 2) || (eta == 4), "Alg 15: incorrect eta");
     debug_assert!(b < 16, "Alg 15: b out of range"); // Note other cases involving b/eta will fall through to Err()
@@ -137,7 +139,7 @@ pub(crate) fn simple_bit_pack(w: &R, b: i32, bytes_out: &mut [u8]) {
 ///
 /// **Input**:  `a, b ∈ N` and `w ∈ R` such that the coefficients of `w` are all in `[−a, b]`.
 ///             Security parameter `a` must be non-negative and have a bit length of less than 20.
-///             Security parameter `b` must be positive and have a bit length of less than 20.<br>
+///             Security parameter `b` must be positive and have a bit length of at most 20.<br>
 /// **Output**: A byte string of length `32·bitlen(a + b)`.
 // The coefficients are secret when `sk_encode()` passes `s1`, `s2` (a = b = η) and `t0` (a = 4095,
 // b = 4096). `sig_encode()` passes `z` (a = γ1 − 1, b = γ1), and `simple_bit_pack()` passes `t1`
@@ -220,7 +222,7 @@ pub(crate) fn simple_bit_unpack(v: &[u8], b: i32, w_out: &mut R) {
 ///
 /// **Input**:  `a, b ∈ N` and a byte string `v` of length `32·bitlen(a + b)`.
 ///             Security parameter `a` must be non-negative and have a bit length of less than 20.
-///             Security parameter `b` must be positive and have a bit length of less than 20.<br>
+///             Security parameter `b` must be positive and have a bit length of at most 20.<br>
 /// **Output**: A polynomial `w ∈ R`, with coefficients in `[b − 2^c + 1, b]`, where `c = bitlen(a + b)`. <br>
 ///             When `a + b + 1` is a power of 2, the coefficients are in `[−a, b]`.
 ///
@@ -346,7 +348,7 @@ pub(crate) fn hint_bit_unpack<const K: usize>(
     debug_assert!((1..256).contains(&(omega_u + K)), "Alg 21: omega+K too large");
     debug_assert_eq!(y_bytes.len(), omega_u + K, "Alg 21: bad output size");
 
-    // 1: h ∈ R^k_2 ∈ ← 0^k
+    // 1: h ∈ R^k_2 ← 0^k
     let mut h: [R; K] = [R0; K];
 
     // 2: Index ← 0    ▷ Index for reading the first 𝜔 bytes of 𝑦
@@ -398,7 +400,7 @@ pub(crate) fn hint_bit_unpack<const K: usize>(
         //
         // 17: if y[i] != 0 then return ⊥
         if y_bytes[i as usize] != 0 {
-            return Err("Alg 21b: returns ⊥ (17");
+            return Err("Alg 21b: returns ⊥ (17)");
 
             // 18: end if
         }

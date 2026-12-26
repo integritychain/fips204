@@ -13,6 +13,7 @@ inlined or its scrub is removed: each can leave secret values on the stack.
 usage: ct_guard.py <crate-root> <fips204 or ct_sign .s file> <rust-src library dir> <max signed branches on the `if a > 0` line>
 """
 import re, sys, os
+if not __debug__: sys.exit("ct_guard.py checks with assert, which python -O removes")
 root, asm, libsrc, max_c = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
 CC = "eq ne cs hs cc lo mi pl vs vc hi ls ge lt gt le".split()
 COND = {"b" + c for c in CC} | {"cbz", "cbnz"}

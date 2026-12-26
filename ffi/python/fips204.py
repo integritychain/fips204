@@ -18,7 +18,8 @@ from fips204 import ML_DSA_65
 message = b"this is a test"
 context = b""
 sig = private_key.sign(message, context)
-assert(public_key.verify(sig, message, context))
+if not public_key.verify(sig, message, context):
+    raise ValueError("invalid signature")
 ```
 
 Key generation can also be done deterministically, by passing a
@@ -37,6 +38,11 @@ seed2 = Seed(b'\x00'*ML_DSA_65.SEED_SIZE)  # This seed is clearly not a secret!
 public keys, private keys, and seeds can all
 be serialized by accessing them as `bytes`, and deserialized by
 initializing them with the appropriate size bytes object.
+
+The length of the bytes picks the parameter set: `PublicKey(data)` and
+`PrivateKey(data)` load a key of any of the three. A program that expects
+one set must check the length first, for example
+`len(data) == ML_DSA_87.PUBKEY_SIZE` for an ML-DSA-87 public key.
 
 A signature itself is already just a bytes object.
 
@@ -171,17 +177,14 @@ class Err(enum.IntEnum):
 
 
 def _buf(data: bytes) -> Tuple[Optional[Any], int]:
-    """Pointer and length that keep embedded NUL bytes."""
+    """Array and length that keep embedded NUL bytes.
+
+    ctypes passes the array as a pointer. ctypes.cast() would also put it in a reference cycle,
+    which keeps it in memory until the garbage collector runs."""
     if len(data) == 0:
         return None, 0
     raw = (ctypes.c_uint8 * len(data)).from_buffer_copy(data)
     return raw, len(data)
-
-
-def _as_ptr(raw: Optional[Any]) -> Optional[Any]:
-    if raw is None:
-        return None
-    return ctypes.cast(raw, ctypes.POINTER(ctypes.c_uint8))
 
 
 class Seed:
@@ -227,7 +230,10 @@ class PublicKey:
     """
 
     def __init__(self, data: bytes) -> None:
-        """Create ML-DSA Public Key from bytes."""
+        """Create ML-DSA Public Key from bytes.
+
+        The length of `data` picks the parameter set. A program that expects
+        one set must first compare it with that set's PUBKEY_SIZE."""
         if not isinstance(data, bytes):
             raise TypeError(
                 f"Initialize ML-DSA Public Key with bytes, not {type(data)}"
@@ -279,9 +285,9 @@ class PublicKey:
             self._ffi["verify"](
                 ctypes.byref(self._pubkey),
                 ctypes.byref(sig_param),
-                _as_ptr(msg),
+                msg,
                 msg_len,
-                _as_ptr(ctx),
+                ctx,
                 ctx_len,
             )
         )
@@ -302,7 +308,7 @@ class PublicKey:
 
         Pass this function the digest of the message, not the message itself.
 
-        `hash_oid` is a DER-encoded OID, or a name in `HASH_OIDS`.
+        `hash_oid` is a DER-encoded OID, or a name in `HASH_OIDS`. Choose it as for `hash_sign`.
 
         Returns False if the signature does not verify, including when it has the wrong length.
         """
@@ -336,11 +342,11 @@ class PublicKey:
             self._ffi["hash_verify"](
                 ctypes.byref(self._pubkey),
                 ctypes.byref(sig_param),
-                _as_ptr(dig),
+                dig,
                 dig_len,
-                _as_ptr(ctx),
+                ctx,
                 ctx_len,
-                _as_ptr(oid),
+                oid,
                 oid_len,
             )
         )
@@ -360,7 +366,10 @@ class PrivateKey:
     """
 
     def __init__(self, data: bytes) -> None:
-        """Create ML-DSA Private Key from bytes."""
+        """Create ML-DSA Private Key from bytes.
+
+        The length of `data` picks the parameter set. A program that expects
+        one set must first compare it with that set's PRIVKEY_SIZE."""
         if not isinstance(data, bytes):
             raise TypeError(
                 f"Initialize ML-DSA Private Key with bytes, not {type(data)}"
@@ -393,7 +402,8 @@ class PrivateKey:
         """Sign the `message` in the given `context`, producing a bytes representation of a signature.
 
         For normal hedged signatures, leave `hedged` set to `True` (the default).
-        For deterministic signatures, pass `hedged=False`.
+        For deterministic signatures, pass `hedged=False`. FIPS 204 (section 3.4) advises against
+        them where side-channel or fault attacks are a concern.
         For hedged signatures with your own source of randomness, pass a Seed or bytes object of size SEED_SIZE
         """
         if not isinstance(message, bytes):
@@ -426,9 +436,9 @@ class PrivateKey:
         ret = Err(
             self._ffi["sign"](
                 ctypes.byref(self._privkey),
-                _as_ptr(msg),
+                msg,
                 msg_len,
-                _as_ptr(ctx),
+                ctx,
                 ctx_len,
                 None if hedged is True else ctypes.byref(seed),
                 ctypes.byref(sig),
@@ -449,10 +459,19 @@ class PrivateKey:
     ) -> bytes:
         """Sign a message hash `digest` in the given `context`, producing a bytes representation of a signature.
 
-        `hash_oid` is a DER-encoded OID, or a name in `HASH_OIDS`.
+        `hash_oid` is a DER-encoded OID, or a name in `HASH_OIDS`. With an OID in `HASH_OIDS`, the
+        digest must have the output length of the hash function (32 bytes for SHAKE-128, 64 for
+        SHAKE-256). Of any other OID the library checks only the DER tag and length, and it takes a
+        digest of 1 to 1024 bytes, so it also signs a message passed in place of its digest.
+
+        To keep the strength of the parameter set (FIPS 204 section 5.4), use a digest of at least
+        32 bytes for ML-DSA-44, 48 for ML-DSA-65 and 64 for ML-DSA-87. For any other OID, the hash
+        function itself also needs 128, 192 or 256 bits of strength against collisions. The library
+        does not check the strength.
 
         For normal hedged signatures, leave `hedged` set to `True` (the default).
-        For deterministic signatures, pass `hedged=False`.
+        For deterministic signatures, pass `hedged=False`. FIPS 204 (section 3.4) advises against
+        them where side-channel or fault attacks are a concern.
         For hedged signatures with your own source of randomness, pass a Seed or bytes object of size SEED_SIZE
         """
         if not isinstance(digest, bytes):
@@ -492,11 +511,11 @@ class PrivateKey:
         ret = Err(
             self._ffi["hash_sign"](
                 ctypes.byref(self._privkey),
-                _as_ptr(dig),
+                dig,
                 dig_len,
-                _as_ptr(ctx),
+                ctx,
                 ctx_len,
-                _as_ptr(oid),
+                oid,
                 oid_len,
                 None if hedged is True else ctypes.byref(seed),
                 ctypes.byref(sig),

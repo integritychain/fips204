@@ -10,6 +10,8 @@ FIPS204_PYTHON_TESTING_LIBRARY=../../target/debug/libfips204.so PYTHONPATH=. pyt
 from __future__ import annotations
 
 import fips204
+import ctypes
+import gc
 import gzip
 import json
 import re
@@ -19,6 +21,9 @@ import os
 import hashlib
 
 from typing import Dict, Union, List, Sequence, TypedDict, Optional
+
+if not __debug__:
+    raise SystemExit("nist.py checks with assert, which python -O removes")
 
 
 class TestData(TypedDict):
@@ -324,6 +329,11 @@ def process(testtype: str) -> bool:
 if os.environ.get("VERBOSE", None) is not None:
     logging.basicConfig(level=logging.DEBUG)
 
+# SHA256 and the other short names give the OIDs of the NIST names, which the vectors check.
+for name, oid in fips204.HASH_OIDS.items():
+    if name.startswith("SHA2-"):
+        assert fips204.HASH_OIDS[name.replace("2-", "")] == oid, name
+
 # A key is made from bytes only. An integer once gave an all-zero key, which accepts forgeries.
 for key_type in (fips204.PublicKey, fips204.PrivateKey):
     try:
@@ -333,18 +343,44 @@ for key_type in (fips204.PublicKey, fips204.PrivateKey):
     else:
         raise AssertionError(f"{key_type} accepts an integer")
 
+# The size constants, and the lengths of keys and signatures, are those of FIPS 204, Table 2.
+for kt, table_2 in (
+    (fips204.ML_DSA_44, (2560, 1312, 2420)),
+    (fips204.ML_DSA_65, (4032, 1952, 3309)),
+    (fips204.ML_DSA_87, (4896, 2592, 4627)),
+):
+    pub, priv = kt.keygen()
+    sizes = (kt.PRIVKEY_SIZE, kt.PUBKEY_SIZE, kt.SIG_SIZE)
+    lengths = (len(bytes(priv)), len(bytes(pub)), len(priv.sign(b"")))
+    assert sizes == lengths == table_2, kt.__name__
+    assert len(bytes(fips204.Seed())) == kt.SEED_SIZE == 32, kt.__name__
+
 # A private key whose parts do not agree (here the last byte of t0 is changed) is rejected when it
 # signs, and so is an empty digest, with the return codes that CHANGELOG.md gives for 0.6.0.
 for kt in (fips204.ML_DSA_44, fips204.ML_DSA_65, fips204.ML_DSA_87):
     (pub, priv) = kt.keygen()
     assert bytes(kt.keygen()[0]) != bytes(pub), f"{kt.__name__}: keygen() repeats a key"
+    assert bytes(fips204.Seed()) != bytes(fips204.Seed()), "Seed() repeats a seed"
+    for sign in (priv.sign, lambda m: priv.hash_sign(m, "SHA2-256")):
+        assert sign(bytes(32)) != sign(bytes(32)), f"{kt.__name__}: a signature repeats"
     raw = bytes(priv)
     altered = fips204.PrivateKey(raw[:-1] + bytes([raw[-1] ^ 1]))
     oid = b"\x06\x03\x2a\x03\x04"
+    # These three fail only with a stand-in for the library. They must raise its error, and not
+    # return the all-zero keys that keygen() passes in, or a verdict.
+    library = dict(pub._ffi)
+    for name in ("keygen_from_seed", "verify", "hash_verify"):
+        pub._ffi[name] = lambda *args: 4
     for call, code in (
+        (kt.keygen, "KEYGEN_ERROR"),
+        (lambda: pub.verify(bytes(kt.SIG_SIZE), b""), "KEYGEN_ERROR"),
+        (lambda: pub.hash_verify(bytes(kt.SIG_SIZE), b"", oid), "KEYGEN_ERROR"),
         (lambda: altered.sign(b""), "DESERIALIZATION_ERROR"),
         (lambda: altered.hash_sign(b"digest", oid), "DESERIALIZATION_ERROR"),
         (lambda: priv.hash_sign(b"", oid), "SIGN_ERROR"),
+        (lambda: priv.hash_sign(b"digest", b""), "SIGN_ERROR"),  # an empty OID
+        (lambda: priv.sign(b"", bytes(256)), "SIGN_ERROR"),  # a context over 255 bytes
+        (lambda: priv.hash_sign(b"digest", oid, bytes(256)), "SIGN_ERROR"),
     ):
         try:
             call()
@@ -352,7 +388,62 @@ for kt in (fips204.ML_DSA_44, fips204.ML_DSA_65, fips204.ML_DSA_87):
             assert code in str(e), f"{kt.__name__}: {e}"
         else:
             raise AssertionError(f"{kt.__name__}: no {code}")
+    pub._ffi.update(library)
     assert not pub.hash_verify(priv.hash_sign(b"digest", oid), b"", oid)
+    # With an empty OID nothing verifies, not even a signature of the empty message.
+    assert not pub.hash_verify(priv.sign(b""), b"", b""), f"{kt.__name__}: an empty OID"
+    # The binding passes an empty message to the library as a null pointer with length 0.
+    assert pub.verify(priv.sign(b""), b""), f"{kt.__name__}: the empty message"
+    assert not pub.verify(priv.sign(b""), b"\0"), f"{kt.__name__}: zero byte accepted"
+    # A signature one byte short or long is invalid (FIPS 204 section 3.6.2). The library is given
+    # no length, so only this module can refuse it.
+    for check, sig, args in (
+        (pub.verify, priv.sign(b"m"), [b"m"]),
+        (pub.hash_verify, priv.hash_sign(b"digest", oid), [b"digest", oid]),
+    ):
+        assert check(sig, *args), f"{check}"
+        for wrong in (sig[:-1], sig + b"\0"):
+            assert not check(wrong, *args), f"{check}: {len(wrong)} bytes"
+    # A context over 255 bytes is refused, not cut to 255 bytes or to its length mod 256.
+    for n in (0, 255):  # signatures for the first n bytes
+        sig = priv.sign(b"m", bytes(n))
+        assert not pub.verify(sig, b"m", bytes(256)), f"{kt.__name__}: {n}"
+        sig = priv.hash_sign(b"m", oid, bytes(n))
+        assert not pub.hash_verify(sig, b"m", oid, bytes(256)), f"{kt.__name__}: {n}"
+    # A seed, and the bytes for hedged signing, have 32 bytes.
+    for rnd in (bytes(31), bytes(33)):
+        for use in (
+            fips204.Seed,
+            lambda r: priv.sign(b"m", hedged=r),
+            lambda r: priv.hash_sign(b"digest", oid, hedged=r),
+        ):
+            try:
+                use(rnd)
+            except ValueError:
+                continue
+            raise AssertionError(f"{kt.__name__}: a seed of {len(rnd)} bytes")
+    # A key one byte short is refused.
+    for key in (pub, priv):
+        try:
+            type(key)(bytes(key)[:-1])
+        except Exception:
+            continue
+        raise AssertionError(f"{key!r}: a key one byte short loads")
 
 ran = [process(t) for t in ["keyGen", "sigVer", "sigGen"]]
 assert any(ran), f"no NIST vector files under {VECTORS}"
+
+# A message is signed whole, however long: no NIST message has more than 8192 bytes.
+pub, priv = fips204.ML_DSA_44.keygen()
+msg = bytes(1 << 24) + b"\1"
+sig = priv.sign(msg)
+assert pub.verify(sig, msg), "a message of 16 MiB and one byte"
+assert not pub.verify(sig, msg[:-1] + b"\0"), "the last byte is not signed"
+
+# A call frees its copies of the message, digest, context and OID when it returns, and leaves
+# none to a later garbage collection.
+gc.collect()
+assert pub.verify(priv.sign(b"m", b"c"), b"m", b"c")
+assert pub.hash_verify(priv.hash_sign(b"m", oid, b"c"), b"m", oid, b"c")
+copies = [o for o in gc.get_objects() if isinstance(o, ctypes.Array)]
+assert not copies, "a copy is kept after the call"

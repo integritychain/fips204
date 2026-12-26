@@ -18,12 +18,13 @@ use sha3::digest::XofReader;
 use zeroize::{Zeroize, Zeroizing};
 
 
-/// The bound on signing attempts in `sign_internal()`, from FIPS 204 Appendix C, Table 3. A
-/// correct key reaches it with probability about 2^−256. A private key whose t0 does not match
-/// its other parts can be rejected on every attempt, and without the bound signing would never
-/// finish; `expand_private()` does not load such a key, so the bound is a backstop. It also keeps
-/// κ ≤ 813·ℓ, so the 16-bit counter cannot wrap.
-const MAX_SIGN_ATTEMPTS: u16 = 814;
+/// The bound on signing attempts in `sign_internal()`. FIPS 204 Appendix C, Table 3, allows none
+/// below 814; NIST's list of potential corrections of 31 July 2026 raises that to 821. A correct
+/// key reaches it with probability about 2^−256 or less. A private key whose t0 does not match its
+/// other parts can be rejected on every attempt, and without the bound signing would never finish;
+/// `expand_private()` does not load such a key, so the bound is a backstop. It also keeps
+/// κ ≤ 821·ℓ, so the 16-bit counter cannot wrap.
+const MAX_SIGN_ATTEMPTS: u16 = 821;
 
 
 /// # Algorithm 1: `ML-DSA.KeyGen()` on page 17.
@@ -85,7 +86,7 @@ pub(crate) fn key_gen_internal<
 
     // 3: cap_a_hat ← ExpandA(ρ)    ▷ A is generated and stored in NTT representation as Â
     // 5: t ← NTT−1(cap_a_hat ◦ NTT(s_1)) + s_2    ▷ Compute t = As1 + s2
-    // 6: (t_1, t_0) ← Power2Round(t, d)    ▷ Compress t
+    // 6: (t_1, t_0) ← Power2Round(t)    ▷ Compress t
     let (t_1, t_0): ([R; K], [R; K]) = {
         let cap_a_hat: [[T; L]; K] = expand_a::<CTEST, K, L>(&rho);
         let as1_hat: [T; K] = mat_vec_mul(&cap_a_hat, &s_1_hat);
@@ -99,7 +100,7 @@ pub(crate) fn key_gen_internal<
     // There is effectively no step 7 due to formatting error in spec
 
     // 8: pk ← pkEncode(ρ, t_1)
-    // 9: tr ← H(BytesToBits(pk), 64)
+    // 9: tr ← H(pk, 64)
     let mut tr = [0u8; 64];
     let mut h8 = h256_xof(&[&pk_encode::<K, PK_LEN>(&rho, &t_1)]);
     h8.read(&mut tr);
@@ -107,14 +108,14 @@ pub(crate) fn key_gen_internal<
     // 10: sk ← skEncode(ρ, K, tr, s_1, s_2, t_0)     ▷ K and tr are for use in signing
     // The sk struct has pre-computes rather than byte array; see deserialize process for latter
 
-    // Precompute the last term of algorithm 8 `Verify()` step 9 on page 27
-    // 9: 𝐰Approx ← NTT (𝐀 ∘ NTT(𝐳) − NTT(𝑐) ∘ NTT(𝐭1 ⋅ 2𝑑 ))    ▷ 𝐰Approx = 𝐀𝐳 − 𝑐𝐭1 ⋅ 2𝑑
+    // Precompute the last term of algorithm 8 `Verify_internal()` step 9 on page 27
+    // 9: 𝐰′Approx ← NTT−1(Â ∘ NTT(𝐳) − NTT(𝑐) ∘ NTT(𝐭1 ⋅ 2^𝑑))    ▷ 𝐰′Approx = 𝐀𝐳 − 𝑐𝐭1 ⋅ 2^𝑑
     let t1_d2_hat: [T; K] = ntt_t1_d2(&t_1);
 
     // Now we have everything we need for public key struct
     let pk = PublicKey { rho, tr, t1_d2_hat };
 
-    // Now we shift to Algorithm 7 `Sign()` on page 25
+    // Now we shift to Algorithm 7 `Sign_internal()` on page 25
 
     // 2: s_1_hat ← NTT(s_1)
     // --> calculated above
@@ -196,10 +197,10 @@ pub(crate) fn sign_internal<
     // 5: cap_a_hat ← ExpandA(ρ)    ▷ A is generated and stored in NTT representation as Â
     let cap_a_hat: [[T; L]; K] = expand_a::<CTEST, K, L>(rho);
 
-    // 6: 𝜇 ← H(BytesToBits(𝑡𝑟)||𝑀 , 64)    ▷ Compute message representative µ
+    // 6: 𝜇 ← H(BytesToBits(𝑡𝑟)||𝑀′, 64)    ▷ Compute message representative µ
     // --> computed by the caller with `mu()` and passed in
 
-    // 7: ρ′' ← H(K || rnd || µ, 64)    ▷ Compute private random seed
+    // 7: ρ″ ← H(K || rnd || µ, 64)    ▷ Compute private random seed
     // ρ″ is wiped when it goes out of scope, and the hash leaves no copy of it (FIPS 204 §3.6.3)
     let mut rho_prime = Zeroizing::new([0u8; 64]);
     shake256_wiped(&[cap_k, rnd, mu], &mut rho_prime[..]);
@@ -228,7 +229,7 @@ pub(crate) fn sign_internal<
         // each is then wiped when it is dropped, and an optimized build leaves no copy of it on the
         // stack. See `ntt_into()`.
         //
-        // 11: y ← ExpandMask(ρ′', κ)
+        // 11: y ← ExpandMask(ρ″, κ)
         let mut y = [R0; L];
         expand_mask(gamma1, &rho_prime, kappa_ctr, &mut y);
 
@@ -248,13 +249,13 @@ pub(crate) fn sign_internal<
 
         // There is effectively no step 14 due to formatting oddity in spec
 
-        // 15: c_tildẽ ← H(mu||w1Encode(w_1), 𝜆/4)    ▷ commitment hash
+        // 15: c_tilde ← H(mu||w1Encode(w_1), 𝜆/4)    ▷ commitment hash
         let mut w1_tilde = [0u8; W1_LEN];
         w1_encode::<K>(gamma2, &w_1, &mut w1_tilde);
         let mut h15 = h256_xof(&[mu, &w1_tilde]);
         h15.read(&mut c_tilde);
 
-        // 16: c ∈ 𝑅𝑞 ← SampleInBall(c_tilde_1)    ▷ Verifier’s challenge
+        // 16: c ∈ 𝑅𝑞 ← SampleInBall(c_tilde)    ▷ Verifier’s challenge
         let c: R = sample_in_ball::<CTEST>(tau, &c_tilde);
 
         // 17: c_hat ← NTT(c)
@@ -320,6 +321,11 @@ pub(crate) fn sign_internal<
 
         // There is effectively no step 27 due to formatting oddity in spec
 
+        // If c·t0 is too large, the `||` below skips counting the hints: the time shows which test
+        // failed, but not where, as `infinity_norm()` reads every coefficient. That test depends
+        // only on c and t0, and t0 need not be regarded as secret (FIPS 204 §6.1). It can fail only
+        // for ML-DSA-44 (elsewhere τ·2^12 < γ2), in about 7 of 10^9 attempts that reach it.
+        //
         // 28: if ||⟨⟨c_t_0⟩⟩||∞ ≥ Gamma2 or the number of 1’s in h is greater than ω, then (z, h) ← ⊥
         // CTEST is used only for constant-time measurements via `dudect`
         if !CTEST
@@ -331,7 +337,7 @@ pub(crate) fn sign_internal<
             // 29: end if
         }
 
-        // 30: end if  (not needed as ⊥-related logic uses continue
+        // 30: end if  (not needed as ⊥-related logic uses continue)
 
         // 31: κ ← κ + ℓ ▷ Increment counter
         // this is done just prior to each of the 'continue' statements above
@@ -377,7 +383,7 @@ fn challenge_product_into<const N: usize>(c_hat: &T, s_hat: &[T; N], product: &m
 /// # Algorithm 8: ML-DSA.Verify_internal(𝑝𝑘, 𝑀′, 𝜎) on page 27.
 /// Internal function to verify a signature 𝜎 for a formatted message 𝑀′.
 ///
-/// **Input**:  Public key 𝑝𝑘 ∈ 𝔹^{32+32𝑘(bitlen(𝑞−1)−𝑑),
+/// **Input**:  Public key 𝑝𝑘 ∈ 𝔹^{32+32𝑘(bitlen(𝑞−1)−𝑑)},
 ///             message 𝑀′ ∈ {0, 1}∗,
 ///             Signature 𝜎 ∈ 𝔹^{𝜆/4+ℓ⋅32⋅(1+bitlen(𝛾1 −1))+𝜔+𝑘}. <br>
 /// **Output**: Boolean
@@ -397,7 +403,7 @@ pub(crate) fn verify_internal<
     mu: &[u8; 64], sig: &[u8; SIG_LEN],
 ) -> bool {
     //
-    // 1: (ro, t_1) ← pkDecode(pk)  pull out pre-computed elements
+    // 1: (ρ, t_1) ← pkDecode(pk)  pull out pre-computed elements
     let PublicKey { rho, tr: _, t1_d2_hat } = epk;
 
     // 2: (c_tilde, z, h) ← sigDecode(σ)    ▷ Signer’s commitment hash c_tilde, response z and hint h
@@ -419,11 +425,11 @@ pub(crate) fn verify_internal<
     // 7: 𝜇 ← (H(BytesToBits(tr)||𝑀′, 64))    ▷ Compute message representative µ
     // --> computed by the caller with `mu()` and passed in
 
-    // 8: c ∈ 𝑅𝑞 ← SampleInBall(c_tilde_1)    ▷ Compute verifier’s challenge from c_tilde
+    // 8: c ∈ 𝑅𝑞 ← SampleInBall(c_tilde)    ▷ Compute verifier’s challenge from c_tilde
     let c: R = sample_in_ball::<false>(tau, &c_tilde);
 
     // 5: cap_a_hat ← ExpandA(ρ)    ▷ A is generated and stored in NTT representation as cap_A_hat
-    // 9: w′_Approx ← invNTT(cap_A_hat ◦ NTT(z) - NTT(c) ◦ NTT(t_1 · 2^d)    ▷ w′_Approx = Az − ct1·2^d
+    // 9: w′_Approx ← invNTT(cap_A_hat ◦ NTT(z) - NTT(c) ◦ NTT(t_1 · 2^d))    ▷ w′_Approx = Az − ct1·2^d
     let wp_approx: [R; K] = {
         let cap_a_hat: [[T; L]; K] = expand_a::<false, K, L>(rho); // step 5 above
         let z_hat: [T; L] = ntt(&z);
@@ -536,7 +542,7 @@ pub(crate) fn expand_public<const K: usize, const L: usize, const PK_LEN: usize>
     h6.read(&mut tr);
 
     // the last term of:
-    // 9: 𝐰Approx ← NTT (𝐀 ∘ NTT(𝐳) − NTT(𝑐) ∘ NTT(𝐭1 ⋅ 2𝑑 ))    ▷ 𝐰Approx = 𝐀𝐳 − 𝑐𝐭1 ⋅ 2𝑑
+    // 9: 𝐰′Approx ← NTT−1(Â ∘ NTT(𝐳) − NTT(𝑐) ∘ NTT(𝐭1 ⋅ 2^𝑑))    ▷ 𝐰′Approx = 𝐀𝐳 − 𝑐𝐭1 ⋅ 2^𝑑
     let t1_d2_hat: [T; K] = ntt_t1_d2(&t_1);
 
     PublicKey { rho: *rho, tr, t1_d2_hat }
@@ -564,14 +570,14 @@ pub(crate) fn private_to_public_key<const K: usize, const L: usize>(
         core::array::from_fn(|k| R(core::array::from_fn(|n| full_reduce32(t_not_reduced[k].0[n]))))
     };
 
-    // 6: (t_1, t_0) ← Power2Round(t, d)    ▷ Compress t
+    // 6: (t_1, t_0) ← Power2Round(t)    ▷ Compress t
     let (t_1, _): ([R; K], [R; K]) = power2round(&t);
 
-    // 7: pk ← pkEncode(ρ, t_1)
-    // 9: 𝐰Approx ← NTT (𝐀 ∘ NTT(𝐳) − NTT(𝑐) ∘ NTT(𝐭1 ⋅ 2𝑑 ))    ▷ 𝐰Approx = 𝐀𝐳 − 𝑐𝐭1 ⋅ 2𝑑
+    // 8: pk ← pkEncode(ρ, t_1)
+    // Algorithm 8, step 9, last term: 𝐰′Approx ← NTT−1(Â ∘ NTT(𝐳) − NTT(𝑐) ∘ NTT(𝐭1 ⋅ 2^𝑑))
     let t1_d2_hat: [T; K] = ntt_t1_d2(&t_1);
 
-    // 10: return pk
+    // 11: return pk
     PublicKey { rho: *rho, tr: *tr, t1_d2_hat }
 }
 
@@ -580,7 +586,7 @@ pub(crate) fn private_to_public_key<const K: usize, const L: usize>(
 mod tests {
     use super::*;
 
-    // Signing stops after the FIPS 204 Appendix C limit of 814 attempts. `expand_private()` rejects
+    // Signing stops after 821 attempts; see `MAX_SIGN_ATTEMPTS`. `expand_private()` rejects
     // a key whose t0 does not match, so the key is built here: ML-DSA-44, with each t0 coefficient
     // 2^12 or −2^12 + 1 at random. With this µ and rnd 12 every attempt is rejected, and before the
     // limit signing never returned.
@@ -602,9 +608,9 @@ mod tests {
         });
         sk.t_0_hat = ntt(&t_0);
         let mu = mu(&[&sk.tr, &[0u8], &[0u8], b"m"], &[]);
-        // The limit is exact: rnd 997 signs on attempt 814, and rnd 2813 would need 815
+        // The limit is exact: rnd 1937 signs on attempt 821, and rnd 3526 would need 822
         let too_many = Some("ML-DSA.Sign: too many attempts");
-        for (n, error) in [(12u32, too_many), (997, None), (2813, too_many)] {
+        for (n, error) in [(12u32, too_many), (1937, None), (3526, too_many)] {
             let mut rnd = [0u8; 32];
             rnd[..4].copy_from_slice(&n.to_le_bytes());
             let res = sign_internal::<false, 4, 4, 32, 2420, 768>(
@@ -618,6 +624,18 @@ mod tests {
                 &rnd,
             );
             assert_eq!(res.err(), error, "rnd {n}");
+        }
+        // Every public signing function ends in `try_multipart_sign_with_rng()` or
+        // `try_hash_sign_with_rng()`, which must return this error. Seed 12 makes the first call
+        // above; with a zero digest, HashML-DSA signing reaches the limit as well.
+        #[cfg(feature = "ml-dsa-44")]
+        {
+            use crate::{pre_hash::SHA2_256, traits::Signer};
+            let mut rnd = [0u8; 32];
+            rnd[0] = 12;
+            let pure = sk.try_sign_with_seed(&rnd, b"m", &[]);
+            let hash = sk.try_hash_sign_with_seed(&rnd, &[0; 32], &[], &SHA2_256);
+            assert_eq!((pure.err(), hash.err()), (too_many, too_many));
         }
     }
 }

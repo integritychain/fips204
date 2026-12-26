@@ -6,6 +6,21 @@ use fips204::traits::{KeyGen, SerDes, Signer, Verifier};
 use rand_chacha::rand_core::SeedableRng;
 
 
+// A message is signed whole, however long. No NIST or Wycheproof message has more than 8192 bytes,
+// so this one has 16 MiB and one byte: a cut before its last byte, such as at 16 MiB or to a 16-bit
+// length, would let the changed message verify.
+#[cfg(feature = "ml-dsa-44")]
+#[test]
+fn large_message() {
+    let (pk, sk) = ml_dsa_44::KG::keygen_from_seed(&[5u8; 32]);
+    let mut msg = vec![0u8; (1 << 24) + 1];
+    let sig = sk.try_sign_with_seed(&[6u8; 32], &msg, &[]).unwrap();
+    assert!(pk.verify(&msg, &sig, &[]));
+    msg[1 << 24] = 1;
+    assert!(!pk.verify(&msg, &sig, &[]), "the last byte is not signed");
+}
+
+
 #[cfg(feature = "ml-dsa-44")]
 #[test]
 fn test_browser_message() {

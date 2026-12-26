@@ -340,7 +340,7 @@ main (int argc, const char **argv) {
   for (int i = 0; i < 3; i++) {
     total.tests += res[i].tests;
     total.skipped += res[i].skipped;
-    total.failed += res[i].failed;
+    total.failed += res[i].failed + (res[i].tests == 0); /* a file that runs no test fails */
   }
   if (total.failed) {
     fprintf(stderr, "%d failures\\n", total.failed);

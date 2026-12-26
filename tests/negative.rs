@@ -205,6 +205,8 @@ fn hash_sign_digest_and_oid_checks_44() {
     let mut shifted = vec![pre_hash::SHA2_256[10]];
     shifted.extend_from_slice(&digest);
     assert!(!pk.hash_verify(&shifted, &sig, ctx, &pre_hash::SHA2_256[..10]));
+    let whole = [&pre_hash::SHA2_256[..], &digest].concat();
+    assert!(!pk.hash_verify(&whole, &sig, ctx, &[]));
 
     // The length of an OID is one byte, 1 to 127. The long form, from 128 on, is not accepted.
     for (len, ok) in [(1u8, true), (127, true), (128, false)] {
@@ -213,12 +215,13 @@ fn hash_sign_digest_and_oid_checks_44() {
         assert_eq!(sk.try_hash_sign_with_seed(&seed, &digest, ctx, &oid).is_ok(), ok, "{len}");
     }
 
-    // Another DER OID (here 1.2.3.4) takes a digest of 1 to 1024 bytes
+    // Another DER OID (here 1.2.3.4) takes a digest of 1 to 1024 bytes, which is signed
     let other_oid = [0x06, 0x03, 0x2a, 0x03, 0x04];
     for len in [1, 20, 1024] {
         let digest = vec![9u8; len];
         let sig = sk.try_hash_sign_with_seed(&seed, &digest, ctx, &other_oid).unwrap();
         assert!(pk.hash_verify(&digest, &sig, ctx, &other_oid));
+        assert!(!pk.hash_verify(&[&digest[..len - 1], &[8]].concat(), &sig, ctx, &other_oid));
     }
     assert!(sk.try_hash_sign_with_seed(&seed, &[9u8; 1025], ctx, &other_oid).is_err());
 
@@ -227,16 +230,22 @@ fn hash_sign_digest_and_oid_checks_44() {
         sk.try_hash_sign_with_seed(&seed, &[], ctx, &other_oid).err(),
         Some("HashML-DSA.Sign: digest is empty")
     );
-    // The hook signs the 𝑀′ that an empty digest gives, so only the check stops this signature
+    // The hook signs the 𝑀′ of a digest with a wrong length, so only the check stops the signature
     #[cfg(feature = "acvp-internal")]
     #[allow(deprecated)]
-    {
+    for (oid, len) in [
+        (&other_oid[..], 0),
+        (&other_oid, 1025),
+        (&pre_hash::SHA2_256, 31),
+        (&pre_hash::SHA2_256, 33),
+    ] {
         use rand_chacha::rand_core::SeedableRng;
-        let m_prime = [&[1u8, 3][..], ctx, &other_oid].concat();
+        let digest = vec![9u8; len];
+        let m_prime = [&[1u8, 3][..], ctx, oid, &digest].concat();
         let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(1);
         let sig = sk.sign_internal(&mut rng, &m_prime, false).unwrap();
         assert!(pk.verify_internal(&m_prime, &sig));
-        assert!(!pk.hash_verify(&[], &sig, ctx, &other_oid));
+        assert!(!pk.hash_verify(&digest, &sig, ctx, oid), "{len}");
     }
 }
 
@@ -269,10 +278,55 @@ fn hash_sign_context_limit_44() {
 }
 
 
+// Verifying refuses a context over 255 bytes. Cutting it instead, to 255 bytes or to its length
+// mod 256 (none here), would accept a signature made for the shorter context.
+#[test]
+#[cfg(feature = "ml-dsa-44")]
+fn verify_context_limit_44() {
+    use fips204::pre_hash::SHA2_256;
+    let (pk, sk) = ml_dsa_44::KG::keygen_from_seed(&[1u8; 32]);
+    let (seed, msg, digest, ctx) = ([3u8; 32], b"message", [7u8; 32], [5u8; 256]);
+    for cut in [0, 255] {
+        let sig = sk.try_sign_with_seed(&seed, msg, &ctx[..cut]).unwrap();
+        assert!(pk.verify(msg, &sig, &ctx[..cut]));
+        assert!(!pk.verify(msg, &sig, &ctx), "{cut}");
+        let sig = sk.try_hash_sign_with_seed(&seed, &digest, &ctx[..cut], &SHA2_256).unwrap();
+        assert!(pk.hash_verify(&digest, &sig, &ctx[..cut], &SHA2_256));
+        assert!(!pk.hash_verify(&digest, &sig, &ctx, &SHA2_256), "{cut}");
+    }
+}
+
+
 // This stops compiling if a private key no longer implements `ZeroizeOnDrop`.
 #[test]
 #[cfg(feature = "ml-dsa-44")]
 fn private_key_wipes_on_drop_44() {
     fn check<T: zeroize::ZeroizeOnDrop>() {}
     check::<ml_dsa_44::PrivateKey>();
+}
+
+
+// A random number generator that fails. Key generation and signing must return an error, not a key
+// or a signature made from the zeros that it did not replace.
+#[test]
+#[cfg(feature = "ml-dsa-44")]
+fn failing_rng_44() {
+    use rand_core::{CryptoRng, Error, RngCore};
+    struct FailingRng;
+    impl RngCore for FailingRng {
+        fn next_u32(&mut self) -> u32 { unimplemented!() }
+        fn next_u64(&mut self) -> u64 { unimplemented!() }
+        fn fill_bytes(&mut self, _: &mut [u8]) { unimplemented!() }
+        fn try_fill_bytes(&mut self, _: &mut [u8]) -> Result<(), Error> {
+            Err(core::num::NonZeroU32::MIN.into())
+        }
+    }
+    impl CryptoRng for FailingRng {}
+
+    let rng = &mut FailingRng;
+    assert!(ml_dsa_44::try_keygen_with_rng(rng).is_err());
+    let (_, sk) = ml_dsa_44::KG::keygen_from_seed(&[1u8; 32]);
+    assert!(sk.try_sign_with_rng(rng, b"message", &[]).is_err());
+    let sha2_256 = &fips204::pre_hash::SHA2_256;
+    assert!(sk.try_hash_sign_with_rng(rng, &[7u8; 32], &[], sha2_256).is_err());
 }

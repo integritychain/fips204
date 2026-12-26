@@ -1,5 +1,5 @@
 use crate::types::{R, T, T0};
-use crate::{Q, ZETA};
+use crate::{HALF_Q, Q, ZETA};
 
 // Some arith routines leverage dilithium https://github.com/PQClean/PQClean/tree/master/crypto_sign
 
@@ -78,7 +78,7 @@ pub(crate) const fn bit_length(x: i32) -> usize { x.ilog2() as usize + 1 }
 pub(crate) fn center_mod(m: i32) -> i32 {
     debug_assert!(m.abs() < 2_143_289_344, "center_mod input"); // for clarity; caught in full_reduce32
     let t = full_reduce32(m);
-    let over2 = (Q / 2).wrapping_sub(t); // check if t is larger than Q/2
+    let over2 = HALF_Q.wrapping_sub(t); // check if t is larger than Q/2
     let res = t.wrapping_sub(neg_mask(over2) & Q); // sub Q if over2 is negative
     debug_assert_eq!(m.rem_euclid(Q), res.rem_euclid(Q), "center_mod output");
     res
@@ -152,12 +152,15 @@ pub(crate) fn infinity_norm<const ROW: usize>(w: &[R; ROW]) -> i32 {
 /// # Algorithm 49: MontgomeryReduce(𝑎) on page 50.
 /// Computes 𝑎 ⋅ 2−32 mod 𝑞.
 ///
-/// **Input**:  Integer 𝑎 with −2^{31}*𝑞 ≤ 𝑎 ≤ 2^{31}*𝑞.
-/// **Output**: 𝑟 ≡ 𝑎 ⋅ 2^{−32} mod 𝑞.
+/// **Input**:  Integer 𝑎 with −2^{31}*𝑞 ≤ 𝑎 < 2^{31}*𝑞.
+/// **Output**: 𝑟 ≡ 𝑎 ⋅ 2^{−32} mod 𝑞, with −𝑞 < 𝑟 < 𝑞.
 ///
 /// The result is `(a − t·q) / 2^32` for a `t` in `[−2^31, 2^31)`, so its magnitude is at most
 /// `(|a| + 2^31·q) / 2^32`. That is just over `q/2` when `|a|` is far below `2^31·q`, which is
-/// what bounds the outputs of `ntt()`.
+/// what bounds the outputs of `ntt()`. The result is inside `(−q, q)` for every `a` from
+/// `−2^31·q − q + 1` to `2^31·q − 1`, the range that the assertions accept; `2^31·q` would give
+/// `q`. FIPS 204 includes `2^31·q`, takes `t` unsigned and bounds the result by `2q`; NIST's list
+/// of potential corrections of 31 July 2026 corrects all three, as here.
 #[allow(clippy::cast_possible_truncation)] // a as i32, res as i32
 pub(crate) const fn mont_reduce(a: i64) -> i32 {
     const QINV: i32 = 58_728_449; // (Q * QINV) % 2**32 = 1
@@ -173,7 +176,7 @@ pub(crate) const fn mont_reduce(a: i64) -> i32 {
 
 // ----- The following function only runs at compile time (thus, not CT etc) -----
 
-#[allow(clippy::cast_possible_truncation)]
+#[allow(clippy::cast_possible_truncation, clippy::integer_division_remainder_used)]
 const fn gen_zeta_table_mont() -> [i32; 256] {
     let mut result = [0i32; 256];
     let mut x = 1i64;
@@ -279,6 +282,23 @@ mod tests {
             check(&w);
         }
     }
+
+    // The ends of `mont_reduce()`'s input range, as documented and as asserted: the result is
+    // congruent and inside (−q, q)
+    #[test]
+    fn mont_reduce_at_the_ends_of_its_input_range() {
+        let q = i64::from(Q);
+        for a in [-(q << 31) - q + 1, -(q << 31), (q << 31) - 1] {
+            let r = i64::from(mont_reduce(a));
+            assert!(r.abs() < q && (r * (1 << 32) - a) % q == 0, "mont_reduce({a}) = {r}");
+        }
+    }
+
+    // 2^31·q is outside the range, as its result would be q
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "mont_reduce input (b)")]
+    fn mont_reduce_refuses_2_pow_31_q() { let _unused = mont_reduce(i64::from(Q) << 31); }
 
     #[test]
     fn check_zeta() {

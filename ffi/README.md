@@ -40,7 +40,7 @@ non-goals are:
 
 ~~~
 $ cd ffi   # this directory
-$ cargo build -p fips204-ffi
+$ cargo build --release -p fips204-ffi
 $ (cd tests && make)
 ~~~
 

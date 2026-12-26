@@ -35,7 +35,9 @@ macro_rules! slice_from_c_buf {
         if $len == 0 {
             &[]
         } else {
-            if $ptr.is_null() {
+            // A length above isize::MAX, such as -1 converted to size_t, cannot be a buffer's, and
+            // from_raw_parts() does not allow it
+            if $ptr.is_null() || $len > isize::MAX as usize {
                 return ret::NULL_PTR_ERROR;
             } else {
                 unsafe { std::slice::from_raw_parts($ptr, $len) }

@@ -142,8 +142,7 @@ pub trait Signer: sealed::Sealed {
     ///
     /// # Errors
     /// Returns an error when the random number generator fails or the `ctx` is longer than 255 bytes,
-    /// or when signing exceeds the FIPS 204 Appendix C limit of 814 attempts; propagates internal
-    /// errors.
+    /// or when signing exceeds its attempt limit (FIPS 204 Appendix C); propagates internal errors.
     ///
     /// # Examples
     /// ```rust
@@ -178,8 +177,7 @@ pub trait Signer: sealed::Sealed {
     ///
     /// # Errors
     /// Returns an error when the random number generator fails or the `ctx` is longer than 255 bytes,
-    /// or when signing exceeds the FIPS 204 Appendix C limit of 814 attempts; propagates internal
-    /// errors.
+    /// or when signing exceeds its attempt limit (FIPS 204 Appendix C); propagates internal errors.
     ///
     /// # Examples
     /// ```rust
@@ -213,10 +211,12 @@ pub trait Signer: sealed::Sealed {
     /// deterministic signatures**. Within one attempt, signing avoids source-level branches on secret data.
     /// The rejection loop in FIPS 204 Algorithm 7, `ML-DSA.Sign_internal`, may repeat, so the
     /// number of attempts is not constant. `rho`, stored in the public key, is not treated as secret.
+    /// A fixed seed, such as all zeros, makes signing deterministic, which FIPS 204 (section 3.4)
+    /// advises against where side-channel or fault attacks are a concern.
     ///
     /// # Errors
-    /// Returns an error when the `ctx` is longer than 255 bytes, or when signing exceeds the
-    /// FIPS 204 Appendix C limit of 814 attempts; propagates internal errors.
+    /// Returns an error when the `ctx` is longer than 255 bytes, or when signing exceeds its
+    /// attempt limit (FIPS 204 Appendix C); propagates internal errors.
     ///
     /// # Examples
     /// ```rust
@@ -353,9 +353,9 @@ pub trait Signer: sealed::Sealed {
     ///
     /// # Errors
     /// Returns an error when the random number generator fails, the `ctx` is longer than 255 bytes,
-    /// `hash_oid` is not a DER-encoded OID, `hash` is not the output length of a [`crate::pre_hash`]
-    /// OID or is empty or longer than 1024 bytes, or signing exceeds its attempt limit; propagates internal
-    /// errors.
+    /// `hash_oid` does not have the tag and length of a DER-encoded OID (its content is not
+    /// checked), `hash` is not the output length of a [`crate::pre_hash`] OID or is empty or longer
+    /// than 1024 bytes, or signing exceeds its attempt limit; propagates internal errors.
     ///
     /// # Examples
     /// ```rust
@@ -397,9 +397,9 @@ pub trait Signer: sealed::Sealed {
     ///
     /// # Errors
     /// Returns an error when the random number generator fails, the `ctx` is longer than 255 bytes,
-    /// `hash_oid` is not a DER-encoded OID, `hash` is not the output length of a [`crate::pre_hash`]
-    /// OID or is empty or longer than 1024 bytes, or signing exceeds its attempt limit; propagates internal
-    /// errors.
+    /// `hash_oid` does not have the tag and length of a DER-encoded OID (its content is not
+    /// checked), `hash` is not the output length of a [`crate::pre_hash`] OID or is empty or longer
+    /// than 1024 bytes, or signing exceeds its attempt limit; propagates internal errors.
     ///
     /// # Examples
     /// ```rust
@@ -436,12 +436,14 @@ pub trait Signer: sealed::Sealed {
     /// common) deterministic signatures**. Within one attempt, signing avoids source-level branches
     /// on secret data. The rejection loop in FIPS 204 Algorithm 7, `ML-DSA.Sign_internal`, may repeat, so
     /// the number of attempts is not constant. `rho`, stored in the public key, is not treated
-    /// as secret.
+    /// as secret. A fixed seed, such as all zeros, makes signing deterministic, which FIPS 204
+    /// (section 3.4) advises against where side-channel or fault attacks are a concern.
     ///
     /// # Errors
-    /// Returns an error when the `ctx` is longer than 255 bytes, `hash_oid` is not a DER-encoded OID,
-    /// `hash` is not the output length of a [`crate::pre_hash`] OID or is empty or longer than 1024 bytes, or
-    /// signing exceeds its attempt limit; propagates internal errors.
+    /// Returns an error when the `ctx` is longer than 255 bytes, `hash_oid` does not have the tag and
+    /// length of a DER-encoded OID (its content is not checked), `hash` is not the output length of a
+    /// [`crate::pre_hash`] OID or is empty or longer than 1024 bytes, or signing exceeds its attempt
+    /// limit; propagates internal errors.
     ///
     /// # Examples
     /// ```rust
@@ -586,8 +588,9 @@ pub trait Verifier: sealed::Sealed {
     /// is the DER encoding of that pre-hash, including the tag and length; see [`crate::pre_hash`].
     /// The caller must supply the same digest and OID that were signed. As this function operates on
     /// purely public data, it does not provide constant-time assurances. Returns `false` when `ctx`
-    /// is longer than 255 bytes, `hash_oid` is not a DER-encoded OID, `hash` is not the output length
-    /// of a [`crate::pre_hash`] OID or is empty or longer than 1024 bytes, or the signature does not verify.
+    /// is longer than 255 bytes, `hash_oid` does not have the tag and length of a DER-encoded OID (its
+    /// content is not checked), `hash` is not the output length of a [`crate::pre_hash`] OID or is
+    /// empty or longer than 1024 bytes, or the signature does not verify.
     ///
     /// # Examples
     /// ```rust

@@ -12,8 +12,11 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 /// (256-bit output), 48 for the -384 functions, and 64 for the -512 functions and SHAKE256
 /// (512-bit output). Another OID must be DER-encoded (only its tag and length are checked) and
 /// takes a digest of 1 to 1024 bytes.
-/// FIPS 204 §5.4 asks for a digest of at least 2λ bits to keep the parameter set's strength:
-/// 256 bits for ML-DSA-44, 384 for ML-DSA-65 and 512 for ML-DSA-87.
+///
+/// To keep the strength of the parameter set (FIPS 204 §5.4), use a digest of at least 32 bytes
+/// for ML-DSA-44, 48 for ML-DSA-65 and 64 for ML-DSA-87. For any other OID, the hash function
+/// itself also needs 128, 192 or 256 bits of strength against collisions. The library does not
+/// check the strength.
 pub mod pre_hash {
     /// DER-encoded OID for id-sha224
     pub const SHA2_224: [u8; 11] =

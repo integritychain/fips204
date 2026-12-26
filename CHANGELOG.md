@@ -12,12 +12,12 @@ Breaking and hardening release. Keys, signatures and verification results are un
 ### Migration from 0.5.x
 - `SerDes::try_from_bytes` takes the key bytes by reference: `PrivateKey::try_from_bytes(&bytes)`. The argument is a `&[u8; SK_LEN]` or `&[u8; PK_LEN]`; a slice converts with `<&[u8; SK_LEN]>::try_from(slice)`.
 - `SerDes::to_bytes(&self)` replaces `into_bytes(self)` and does not consume the key. For a private key it returns `Zeroizing<[u8; SK_LEN]>` (re-exported as `fips204::Zeroizing`), which dereferences to the array and wipes it when dropped; write `*sk.to_bytes()` where a plain array is needed, and wipe that copy yourself. Where a `&[u8]` is expected, pass `&bytes[..]` or `bytes.as_ref()`: for a private key, `&bytes` does not convert. `SerDes` has a new associated type for this return value, `Bytes: AsRef<[u8]>`.
-- The traits `KeyGen`, `Signer`, `Verifier` and `SerDes` are sealed: they are used as before, but cannot be implemented outside this crate.
+- The traits `KeyGen`, `Signer`, `Verifier` and `SerDes` are sealed: code outside this crate can use them, but cannot implement them.
 - `PrivateKey::try_from_bytes` rejects a private key whose parts do not agree: it recomputes `t0` and `tr` from ρ, `s1` and `s2`, and returns an error if they differ from the stored ones. Before, such a key loaded; its signatures could fail to verify, and signing could reach the attempt limit.
 - `PublicKey` no longer implements `Zeroize` or `ZeroizeOnDrop`. In a struct that derives either trait, a field holding a public key now needs `#[zeroize(skip)]`.
 - The `try_hash_sign` functions and `hash_verify` reject an empty digest.
 - Python: `PublicKey` and `PrivateKey` take only `bytes`. Before, they also took a strength level (`PublicKey(44)`) and then held an all-zero key, for which anyone can make a signature that verifies. Use `ML_DSA_44.keygen()` to make a key.
-- The C library (`libfips204`, crate `fips204-ffi`) and the Python bindings keep their header, ABI and library name. Their functions that take a private key return `ML_DSA_DESERIALIZATION_ERROR` for one whose parts do not agree; Python raises it when such a key signs, not in `PrivateKey(data)`. For an empty digest, `hash_sign` returns `ML_DSA_SIGN_ERROR` and `hash_verify` returns `ML_DSA_VERIFICATION_FAILURE`.
+- The C library (`libfips204`, crate `fips204-ffi`) keeps its API, ABI and library name. Its functions that take a private key return `ML_DSA_DESERIALIZATION_ERROR` for one whose parts do not agree; Python raises it when such a key signs, not in `PrivateKey(data)`. For an empty digest, `hash_sign` returns `ML_DSA_SIGN_ERROR` and `hash_verify` returns `ML_DSA_VERIFICATION_FAILURE`.
 
 ### Added
 - Signing and verifying a message held in several parts, without joining them: `Signer::try_multipart_sign`, `try_multipart_sign_with_rng` and `try_multipart_sign_with_seed`, and `Verifier::multipart_verify`. The signature is the ordinary ML-DSA signature of the parts in order; where one part ends and the next begins is not signed. Thanks to @geraldhmt for the proposal and a reference implementation (#35).
@@ -28,10 +28,18 @@ Breaking and hardening release. Keys, signatures and verification results are un
 - Serializing a private key wipes its working buffer. The C library borrows a loaded private key instead of moving it, so that the key is wiped where it was loaded. Zeroization stays best effort: copies the compiler makes when a value is moved can remain on the stack.
 - Signing writes its secret arrays in place. Before, some optimized builds left intermediate values on the stack after a signing call, and part of the private key can be computed from such a value and the signature.
 - The hint bit in signing is computed without a comparison, which removes a branch on its value that remained on big-endian 64-bit PowerPC at opt-level 1.
+- Signing gives up after 821 attempts instead of 814. FIPS 204 Appendix C gives 814 as the lowest allowed limit; NIST's list of potential corrections (31 July 2026) gives 821. A valid key needs that many attempts only with negligible probability.
+- C library: a message, context, digest or OID length above `PTRDIFF_MAX`, such as `(size_t)-1`, returns `ML_DSA_NULL_PTR_ERROR`, as a null pointer with a nonzero length does; before, it could crash the program. On 32-bit targets this refuses a message of 2 GiB or more.
 - The documentation of key generation and signing says that the constant-time claim is at the source level, as the README does.
+- The README says more about the limits of that claim. On processors that multiply in a time that depends on the operands (Cortex-M3, ARM7TDMI and ARM920T, some PowerPC cores, and 32-bit RISC-V without the M extension), the operations on a private key are not constant-time. The length of a signing attempt shows which test of FIPS 204 rejected it. Physical attacks, such as power analysis and induced faults, are out of scope, as `SECURITY.md` now says too. The documentation of deterministic signing in Rust, C and Python gives the caution of FIPS 204 (section 3.4).
+- The comments in the C header say more. An output must not overlap any other buffer passed to the same call. A received public key or signature is invalid unless its length is exactly the size of its struct, which the caller has to check. A NULL seed means fresh randomness from the OS. `keygen`, `sign`, `hash_sign` and the `_deterministic` functions are inline functions that the library does not export.
+- The documentation of HashML-DSA in C and Python says, as that of `pre_hash` does, how long and how strong a digest has to be to keep the strength of the parameter set; the library does not check this. In all three languages it now says that only the tag and length of an OID that is not listed are checked.
+- The Python documentation says that the length of the bytes decides the parameter set of a key.
 
 ### Fixed
 - With the `dudect` measurement feature on, `dudect_keygen_sign_with_rng` no longer panics in builds with debug assertions.
+- Python: the example in the documentation raises an exception if a signature does not verify. Do not check a signature with `assert`, as the example did before: `python -O` removes it.
+- Python: `sign`, `verify`, `hash_sign` and `hash_verify` free their copy of the message, context, digest and OID when they return. Before, each copy stayed in memory until Python's garbage collector ran, which can be thousands of calls later.
 
 ## 0.5.2 (2026-12-20)
 

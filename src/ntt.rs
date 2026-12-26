@@ -56,7 +56,7 @@ pub(crate) fn ntt_into<const KL: usize>(w: &[R; KL], w_hat: &mut [T; KL]) {
                 // 9: m ← m + 1
                 m += 1;
 
-                // 10: zeta ← ζ^{brv(k)} mod q
+                // 10: zeta ← ζ^{BitRev8(m)} mod q
                 let zeta = i64::from(ZETA_TABLE_MONT[m]);
 
                 // 11: for j from start to start + len − 1 do
@@ -120,7 +120,7 @@ pub(crate) fn inv_ntt<const KL: usize>(w_hat: &[T; KL]) -> [R; KL] {
 pub(crate) fn inv_ntt_into<const KL: usize>(w_hat: &[T; KL], w_out: &mut [R; KL]) {
     //
     // f·2^64 mod q, for step 23: 2^32 for the output, and 2^32 that its `mont_reduce()` takes out
-    #[allow(clippy::cast_possible_truncation)]
+    #[allow(clippy::cast_possible_truncation, clippy::integer_division_remainder_used)]
     const F_MONT: i64 = ((1 << 64) % (Q as i128) * 8_347_681 % (Q as i128)) as i64;
     // The bound above: 256 inputs of magnitude at most q − 1 sum to an `i32`
     const _: () = assert!(256 * (Q as i64 - 1) <= i32::MAX as i64);
@@ -155,7 +155,7 @@ pub(crate) fn inv_ntt_into<const KL: usize>(w_hat: &[T; KL], w_out: &mut [R; KL]
                 // 9: m ← m − 1
                 m -= 1;
 
-                // 10: zeta ← −ζ^{brv(k)} mod q    ▷ 𝑧 ← −𝜁 BitRev8 (𝑚) mod 𝑞
+                // 10: zeta ← −ζ^{BitRev8(m)} mod q
                 let zeta = -ZETA_TABLE_MONT[m];
 
                 // 11: for j from start to start + len − 1 do

@@ -18,7 +18,8 @@ from fips204 import ML_DSA_65
 message = b"this is a test"
 context = b""
 sig = private_key.sign(message, context)
-assert(public_key.verify(sig, message, context))
+if not public_key.verify(sig, message, context):
+    raise ValueError("invalid signature")
 ```
 
 Key generation can also be done deterministically, by passing a
@@ -37,6 +38,11 @@ seed2 = Seed(b'\x00'*ML_DSA_65.SEED_SIZE)  # This seed is clearly not a secret!
 public keys, private keys, and seeds can all
 be serialized by accessing them as `bytes`, and deserialized by
 initializing them with the appropriate size bytes object.
+
+The length of the bytes picks the parameter set: `PublicKey(data)` and
+`PrivateKey(data)` load a key of any of the three. A program that expects
+one set must check the length first, for example
+`len(data) == ML_DSA_87.PUBKEY_SIZE` for an ML-DSA-87 public key.
 
 A signature itself is already just a bytes object.
 

@@ -14,7 +14,8 @@ Python bindings.
 This crate implements the released FIPS 204 standard in pure Rust with minimal and mainstream dependencies, and without
 any unsafe code. All three security parameter sets are fully functional and tested. Key generation and signing are
 constant-time within each attempt, at the source level: they do not branch on secret data, though rejection sampling
-makes the number of attempts vary. The crate does not require the standard library (it is `#![no_std]`), makes no heap
+makes the number of attempts vary. A signing attempt ends at the first test it fails, so its length shows which test
+that was. The crate does not require the standard library (it is `#![no_std]`), makes no heap
 allocations (no `alloc` needed), and exposes the `RNG`, so it suits the full range of applications from server down to
 bare metal. The code is heavily biased towards safety and correctness.
 
@@ -62,17 +63,25 @@ The Rust [Documentation][docs-link] lives under each **Module** corresponding to
   steps use rejection sampling, so their number of iterations varies: sampling the secret vectors
   (`ExpandS`), expanding the challenge from the commitment hash (`SampleInBall`), and the signing
   loop, which FIPS 204 restarts until a signature meets its bounds.
-  Signing gives up with an error after 814 attempts (FIPS 204 Appendix C), which a valid key
-  reaches with probability about 2^−256.
+  Signing gives up with an error after 821 attempts, which a valid key reaches with probability
+  about 2^−256 or less (FIPS 204 Appendix C: at least 814; NIST's potential corrections: 821).
   Expanding the matrix Â from the seed ρ varies too, but ρ is public, carried in the public key.
   Checked by source review and by the [`dudect`][dudect-readme] measurements. The claim is at
-  the source level: the compiler and CPU are trusted not to add secret-dependent timing (for
-  example through a multiply instruction or routine that is not constant-time), and the caller's
-  RNG is outside it. Sign masks are hidden from the optimizer with `black_box`, a hint and not a
-  guarantee; the compiled code has been checked for branches at these masks only on a limited
-  set of targets and compilers (see the CHANGELOG for 0.5.2). The claim does not cover builds
-  with debug assertions, whose range checks branch on the values they check. Verify uses only
-  public data and makes no constant-time claim.
+  the source level: the compiler and CPU are trusted not to add secret-dependent timing, and the
+  caller's RNG is outside it. Some processors multiply in a time that depends on the operands,
+  and there the operations on a private key are not constant-time: Cortex-M3 (`thumbv7m`) for
+  32 × 32 → 64-bit products; ARM7TDMI, ARM920T and the `powerpc` cores 603e, 750 and 7400 for all
+  products; and 32-bit RISC-V without the M extension, where the compiler's multiply routine stops
+  early. Sign masks are hidden from the optimizer with `black_box`, a hint and not a guarantee; the
+  compiled code has been checked for branches at these masks only on a limited set of targets and
+  compilers (see the CHANGELOG for 0.5.2). The claim does not cover builds with debug assertions,
+  whose range checks branch on the values they check. Verify uses only public data and makes no
+  constant-time claim.
+* Physical attacks are out of scope: the crate has no countermeasures against power or
+  electromagnetic analysis or against induced faults, including bit flips in memory that other
+  software causes (Rowhammer). Faults during signing can give away the private key. FIPS 204
+  (section 3.4) advises against deterministic signing, as with a fixed seed, where such attacks
+  are a concern.
 * FIPS 204 places specific requirements on randomness (section 3.6.1), hence the exposed `RNG`. RNG
   integration uses **`rand_core` 0.6**: custom generators implement `CryptoRng` and `RngCore`,
   which this crate re-exports along with `RngError`, and so get `CryptoRngCore`, the bound on the
@@ -109,7 +118,8 @@ The Rust [Documentation][docs-link] lives under each **Module** corresponding to
   `pre_hash` OID the digest must have that function's output length (32 bytes for SHAKE128, 64
   for SHAKE256), so passing the message by mistake is an error, unless it has that length. Any
   other OID must be DER-encoded (only its tag and length are checked) and takes a digest of 1 to
-  1024 bytes.
+  1024 bytes. The library does not check that the digest is as strong as the parameter set;
+  `pre_hash` says what that takes.
 * Test vectors: the NIST ACVP keyGen, sigGen and sigVer vectors (including HashML-DSA and private
   keys given as seeds), the C2SP Wycheproof ML-DSA vectors and the CCTV accumulated tests run in
   the test suite, and the C and Python bindings apply the ACVP files through the C ABI. The vector

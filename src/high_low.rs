@@ -2,7 +2,7 @@
 
 use crate::helpers::{full_reduce32, neg_mask};
 use crate::types::{Zq, R};
-use crate::{D, Q};
+use crate::{D, HALF_Q, Q};
 
 // Some arith routines leverage dilithium https://github.com/PQClean/PQClean/tree/master/crypto_sign
 
@@ -52,8 +52,8 @@ pub(crate) fn power2round<const K: usize>(r: &[R; K]) -> ([R; K], [R; K]) {
 /// Decomposes `r` into `(r1, r0)` such that `r ≡ r1·(2·γ_2) + r0 mod q`.
 ///
 /// If using the 'centered' `r0` yields `r1 = (q - 1)/(2*gamma2)` then the result should
-/// be adjusted by setting `r1` to `0`, and subtracting `1` from `r0`. In practice, this
-/// happens only with one input value of `rp` for each possible `gamma2`: <br>
+/// be adjusted by setting `r1` to `0`, and subtracting `1` from `r0`. This happens for every
+/// `rp` from `q - gamma2` to `q - 1`; only the first, shown here, gives `r0 = -gamma2`: <br>
 /// `        gamma2        rp      r0'   r1'        r0     r1` <br>
 /// `         95232   8285185   -95231    44    -95232      0` <br>
 /// `        261888   8118529  -261887    16   -261888      0` <br>
@@ -93,7 +93,7 @@ pub(crate) fn decompose(gamma2: i32, r: Zq) -> (Zq, Zq) {
     }
 
     let xr0 = rp.wrapping_sub(xr1.wrapping_mul(2).wrapping_mul(gamma2));
-    let xr0 = xr0.wrapping_sub(neg_mask(((Q - 1) / 2).wrapping_sub(xr0)) & Q);
+    let xr0 = xr0.wrapping_sub(neg_mask(HALF_Q.wrapping_sub(xr0)) & Q);
 
     // Reconstruct/validate outputs
     debug_assert_eq!(r.rem_euclid(Q), (xr1 * 2 * gamma2 + xr0).rem_euclid(Q), "Alg 36: fails");
@@ -160,7 +160,8 @@ pub(crate) fn make_hint(gamma2: i32, z: Zq, r: Zq) -> i32 {
 /// does not need to be constant time
 ///
 /// **Input**: Boolean `h` (cast in `Z_q`), `r` ∈ `Z_q` <br>
-/// **Output**: `r_1 ∈ Z` with `0 ≤ r_1 ≤ (q − 1)/(2·γ_2)`
+/// **Output**: `r_1 ∈ Z` with `0 ≤ r_1 ≤ (q − 1)/(2·γ_2) − 1`. FIPS 204 has `(q − 1)/(2·γ_2)`;
+/// NIST's list of potential corrections of 31 July 2026 lowers it by 1, as `w1Encode` needs.
 pub(crate) fn use_hint(gamma2: i32, h: Zq, r: Zq) -> Zq {
     //
     // 1: m ← (q− 1)/(2*γ_2)

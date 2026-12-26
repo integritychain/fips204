@@ -1,6 +1,6 @@
 #!/usr/bin/make -f
 
-# Usage: (cargo build && cd tests && make)
+# Usage: (cargo build --release && cd tests && make)
 
 # If the library and its development headers are installed system-wide,
 # run the tests with:
@@ -8,7 +8,7 @@
 #  (cd tests && make AS_INSTALLED=true)
 
 SIZES = 44 65 87
-FRAMES = sign signature verify public_key private_key keygen keygen_from_seed get_public_key
+FRAMES = sign signature verify public_key private_key keygen keygen_from_seed get_public_key hash_sign hash_verify sign_deterministic hash_sign_deterministic
 # Link name produced by cargo (libfips204.so / .dylib). ELF SONAME from
 # build.rs is libfips204.so.0 — see ADDITIONAL_RUN_DEPENDS below.
 LINK_LIB = libfips204.$(SO_EXT)
@@ -46,15 +46,14 @@ $(SONAME_LINK): $(SO_LOCATION)$(LINK_LIB)
 endif
 endif
 
-# C HashML-DSA tests need libmd. But Ubuntu 24.04 libmd-dev does not ship sha3.h,
-# and libmd < 1.3.0 didn't have SHA2-512/224 either.
+# C HashML-DSA tests that hash a message need libmd. But Ubuntu 24.04 libmd-dev does not ship
+# sha3.h, and libmd < 1.3.0 didn't have SHA2-512/224 either.
 # HashML-DSA is covered for more digest algorithms by ffi/python/test/nist.py.
 LIBMD_CFLAGS := $(shell pkgconf --cflags libmd 2>/dev/null || true)
 LIBMD_LIBS := $(shell pkgconf --libs libmd 2>/dev/null || true)
 HAS_LIBMD = No
 ifneq ($(LIBMD_LIBS),)
   COMPILE_FLAGS += $(LIBMD_CFLAGS) $(LIBMD_LIBS) -DHAVE_LIBMD
-  FRAMES += hash_sign hash_verify
   HAS_LIBMD = Yes
   # -include avoids a '#' in this Makefile (which would start a comment).
   HAS_SHA3_H := $(shell $(CC) $(LIBMD_CFLAGS) -E -include sha3.h -x c /dev/null -o /dev/null 2>/dev/null && echo yes)

@@ -1,6 +1,10 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::pedantic, missing_docs)]
+// On some processors a division takes a time that depends on its operands, so clippy refuses `/`
+// and `%`, except where a line allows them on public values. It misses `rem_euclid()`, which the
+// library uses only in debug assertions.
+#![cfg_attr(not(test), deny(clippy::integer_division_remainder_used))]
 // Almost all of the 'allow' category...
 #![deny(absolute_paths_not_starting_with_crate, dead_code)]
 #![deny(elided_lifetimes_in_paths, explicit_outlives_requirements, keyword_idents)]
@@ -155,6 +159,8 @@ fn check_pre_hash(hash: &[u8], hash_oid: &[u8]) -> Result<(), &'static str> {
 
 // Applies across all security parameter sets
 const Q: i32 = 8_380_417; // 2^23 - 2^13 + 1 = 0x7FE001; page 15 table 1 first row
+#[allow(clippy::integer_division_remainder_used)]
+const HALF_Q: i32 = (Q - 1) / 2; // the largest centered value
 const ZETA: i32 = 1753; // See section 2.5 of FIPS 204; page 15 table 1 second row
 const D: u32 = 13; // See page 15 table 1 third row
 
@@ -173,7 +179,9 @@ macro_rules! functionality {
 
         use crate::{D, Q};
         const BETA: i32 = TAU * ETA;
+        #[allow(clippy::integer_division_remainder_used)]
         const LAMBDA_DIV4: usize = LAMBDA / 4;
+        #[allow(clippy::integer_division_remainder_used)]
         const W1_LEN: usize = 32 * K * helpers::bit_length((Q - 1) / (2 * GAMMA2) - 1);
         const CTEST: bool = false; // When true, the logic goes into CT test mode
 
@@ -316,7 +324,7 @@ macro_rules! functionality {
             /// **Input**:  Implemented on private key struct,
             ///             message `𝑀 ∈ {0, 1}∗`, in any number of parts,
             ///             context string `ctx` (a byte string of 255 or fewer bytes). <br>
-            /// **Output**: Signature `𝜎 ∈ 𝔹𝜆/4+ℓ⋅32⋅(1+bitlen (𝛾1−1))+𝜔+𝑘`.
+            /// **Output**: Signature `𝜎 ∈ 𝔹^{𝜆/4+ℓ⋅32⋅(1+bitlen(𝛾1−1))+𝜔+𝑘}`.
             ///
             /// # Errors
             /// Returns an error when the random number generator fails, the context is too long,
@@ -325,7 +333,7 @@ macro_rules! functionality {
                 &self, rng: &mut impl CryptoRngCore, message: &[&[u8]], ctx: &[u8],
             ) -> Result<Self::Signature, &'static str> {
                 // 1: if |ctx| > 255 then
-                // 2:   return false
+                // 2:   return ⊥    ▷ return an error indication if the context string is too long
                 // 3: end if
                 helpers::ensure!(ctx.len() < 256, "ML-DSA.Sign: ctx too long");
 
@@ -368,8 +376,9 @@ macro_rules! functionality {
             ///
             /// # Errors
             /// Returns an error when the random number generator fails, the context is too long,
-            /// the OID is not DER encoded, the digest length does not match a [`crate::pre_hash`] OID
-            /// or is empty or exceeds 1024 bytes, or signing exceeds its attempt limit.
+            /// the OID does not have a DER tag and length, the digest length does not match a
+            /// [`crate::pre_hash`] OID or is empty or exceeds 1024 bytes, or signing exceeds its
+            /// attempt limit.
             fn try_hash_sign_with_rng(
                 &self, rng: &mut impl CryptoRngCore, hash: &[u8], ctx: &[u8], hash_oid: &[u8],
             ) -> Result<Self::Signature, &'static str> {
@@ -445,9 +454,7 @@ macro_rules! functionality {
                     ml_dsa::mu(&[&self.tr, &[0u8], &[ctx.len().to_le_bytes()[0]], ctx], message);
 
                 // 6: return ML-DSA.Verify_internal(pk, 𝑀′, 𝜎)
-                ml_dsa::verify_internal::<K, L, LAMBDA_DIV4, SIG_LEN, W1_LEN>(
-                    BETA, GAMMA1, GAMMA2, OMEGA, TAU, &self, &mu, &sig,
-                )
+                self.verify_with_mu(&mu, sig)
             }
 
             /// # Algorithm 5: `HashML-DSA.Verify(pk, 𝑀, 𝜎, ctx, PH)` on page 21.
@@ -463,7 +470,7 @@ macro_rules! functionality {
                 &self, hash: &[u8], sig: &Self::Signature, ctx: &[u8], hash_oid: &[u8],
             ) -> bool {
                 // 1: if |ctx| > 255 then
-                // 2:   return ⊥    ▷ return an error indication if the context string is too long
+                // 2:   return false
                 // 3: end if
                 if ctx.len() > 255 {
                     return false;
@@ -474,7 +481,7 @@ macro_rules! functionality {
                 }
 
                 // 4:  (blank line in spec)
-                // steps 5-18 are performed outside of this module.
+                // steps 5-17 are performed outside of this module.
 
                 // 18: 𝑀′ ← BytesToBits(IntegerToBytes(1, 1) ∥ IntegerToBytes(|ctx|, 1) ∥ ctx ∥ OID ∥ PH𝑀 )
                 // Note: step 7 of verify_internal() is done here, as µ ← H(BytesToBits(tr)||𝑀′, 64)
@@ -484,8 +491,17 @@ macro_rules! functionality {
                 );
 
                 // 19: return ML-DSA.Verify_internal(𝑝𝑘, 𝑀′ , 𝜎)
+                self.verify_with_mu(&mu, sig)
+            }
+        }
+
+
+        impl PublicKey {
+            /// Algorithm 8, with µ (step 7) given. `multipart_verify`, `hash_verify` and the
+            /// `verify_mu` hook all end here, so that they use the same parameters.
+            fn verify_with_mu(&self, mu: &[u8; 64], sig: &[u8; SIG_LEN]) -> bool {
                 ml_dsa::verify_internal::<K, L, LAMBDA_DIV4, SIG_LEN, W1_LEN>(
-                    BETA, GAMMA1, GAMMA2, OMEGA, TAU, &self, &mu, &sig,
+                    BETA, GAMMA1, GAMMA2, OMEGA, TAU, self, mu, sig,
                 )
             }
         }
@@ -560,9 +576,7 @@ macro_rules! functionality {
             #[doc(hidden)]
             #[must_use]
             pub fn verify_mu(&self, mu: &[u8; 64], sig: &[u8; SIG_LEN]) -> bool {
-                ml_dsa::verify_internal::<K, L, LAMBDA_DIV4, SIG_LEN, W1_LEN>(
-                    BETA, GAMMA1, GAMMA2, OMEGA, TAU, &self, mu, sig,
-                )
+                self.verify_with_mu(mu, sig)
             }
         }
 
@@ -832,6 +846,7 @@ pub mod ml_dsa_44 {
     const TAU: i32 = 39;
     const LAMBDA: usize = 128;
     const GAMMA1: i32 = 1 << 17;
+    #[allow(clippy::integer_division_remainder_used)]
     const GAMMA2: i32 = (Q - 1) / 88;
     const K: usize = 4;
     const L: usize = 4;
@@ -872,6 +887,7 @@ pub mod ml_dsa_65 {
     const TAU: i32 = 49;
     const LAMBDA: usize = 192;
     const GAMMA1: i32 = 1 << 19;
+    #[allow(clippy::integer_division_remainder_used)]
     const GAMMA2: i32 = (Q - 1) / 32;
     const K: usize = 6;
     const L: usize = 5;
@@ -912,6 +928,7 @@ pub mod ml_dsa_87 {
     const TAU: i32 = 60;
     const LAMBDA: usize = 256;
     const GAMMA1: i32 = 1 << 19;
+    #[allow(clippy::integer_division_remainder_used)]
     const GAMMA2: i32 = (Q - 1) / 32;
     const K: usize = 8;
     const L: usize = 7;

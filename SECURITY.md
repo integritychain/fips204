@@ -4,6 +4,12 @@
 
 Security updates are applied only to the most recent release.
 
+## Scope
+
+Physical attacks, such as power or electromagnetic analysis and induced faults (also by
+Rowhammer), are out of scope: the code has no countermeasures against them. The README says
+what the constant-time claim covers.
+
 ## Reporting a Vulnerability
 
 If you have discovered a security vulnerability in this project, please report
