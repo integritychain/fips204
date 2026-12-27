@@ -1,8 +1,9 @@
-#!/usr/bin/python3
+#!/usr/bin/env python3
 
 """Generate C source to test libfips204"""
 
 import gzip
+import hashlib
 import json
 import sys
 
@@ -82,53 +83,14 @@ results keygen(void) {
 """
 
 
-class hasher:
-    def __init__(self, tid: int, algo: str) -> None:
-        self.tid = tid
-        self.algo = algo
-        algo = algo.replace("/", "_")
-        self.ctx = algo.replace("-", "_") + "_CTX"
-        self.prefix = algo.replace("SHA2-", "SHA").replace("-", "_")
-        self.hashoid = "ML_DSA_" + algo.replace("-", "_")
-        self.hashlen = self.prefix + "_DIGEST_LENGTH"
-        self._ifdef = "HAVE_LIBMD"
-        if algo == "SHA2-512_224":
-            self._ifdef = "SHA512_224_DIGEST_LENGTH"
-        if algo.startswith("SHA2"):
-            self.ctx = "SHA2_CTX"
-        elif algo.startswith("SHAKE"):
-            self.ctx = algo.replace("-", "") + "_CTX"
-            self.hashlen = int(algo.split("-")[1]) // 4
-            self.prefix = algo.replace("-", "") + "_"
-            self._ifdef = "HAVE_SHA3"
-        elif algo.startswith("SHA3"):
-            self.prefix += "_"
-            self._ifdef = "HAVE_SHA3"
-
-    def prep(self) -> str:
-        out = f"""
-  uint8_t hash_{self.tid}[{self.hashlen}];
-  {self.ctx} hashctx_{self.tid};
-  {self.prefix}Init(&hashctx_{self.tid});
-  {self.prefix}Update(&hashctx_{self.tid}, message_{self.tid}, sizeof(message_{self.tid}));
-"""
-        if self.algo.startswith("SHAKE"):
-            out += f"  {self.prefix}Final(hash_{self.tid}, {self.hashlen}, &hashctx_{self.tid});\n"
-        else:
-            out += f"  {self.prefix}Final(hash_{self.tid}, &hashctx_{self.tid});\n"
-        return out
-
-    @property
-    def oid(self) -> str:
-        return self.hashoid
-
-    @property
-    def ifdef(self) -> str:
-        return f"#ifdef {self._ifdef}"
-
-    @property
-    def endif(self) -> str:
-        return f"#endif /* {self._ifdef} */"
+def hashed(t: dict) -> tuple[str, str]:
+    """returns the digest that HashML-DSA signs, computed here so that the C test needs no hash
+    library, and the name of its OID in fips204.h"""
+    name = t["hashAlg"].replace("-", "_").replace("/", "_")
+    h = hashlib.new(name.lower().replace("sha2_", "sha"), bytes.fromhex(t["message"]))
+    if name.startswith("SHAKE"):  # SHAKE128(M, 256) or SHAKE256(M, 512)
+        return h.hexdigest(int(name[6:]) // 4), "ML_DSA_" + name  # type: ignore[call-arg]
+    return h.hexdigest(), "ML_DSA_" + name
 
 
 def sigver(f: str) -> str:
@@ -149,7 +111,11 @@ results sigver(void) {
   ret.skipped++;
 """
             else:
-                msg, msglen = buf(t["message"], "message", tid)
+                if tg["preHash"] == "preHash":
+                    digest, oid = hashed(t)
+                    msg, msglen = buf(digest, "hash", tid)
+                else:
+                    msg, msglen = buf(t["message"], "message", tid)
                 ctx, ctxlen = buf(t["context"], "ctx", tid)
                 start = f"""
   {struct(t["pk"], "public_key", ps, tid)}
@@ -158,25 +124,18 @@ results sigver(void) {
   {ctx}
 """
                 if tg["preHash"] == "preHash":
-                    h = hasher(tid, t["hashAlg"])
                     out += (
-                        f"""
-{h.ifdef}
+                        """
   ret.tests++;
 """
                         + start
                         + f"""
-  {h.prep()}
   if (ml_dsa_{ps}_hash_sigver_test ({tid}, &public_key_{tid}, &signature_{tid},
-      hash_{tid}, sizeof(hash_{tid}),
+      hash_{tid}, {msglen},
       ctx_{tid}, {ctxlen},
-      {h.oid}, sizeof({h.oid}),
+      {oid}, sizeof({oid}),
       {str(t['testPassed']).lower()}))
      ret.failed++;
-#else
-  /* Skipping test {tid}: hash algorithm unavailable */
-  ret.skipped ++;
-{h.endif}
 """
                     )
                 else:
@@ -223,36 +182,36 @@ results siggen(void) {
   ret.skipped++;
 """
             else:
-                msg, msglen = buf(t["message"], "message", tid)
+                if tg["preHash"] == "preHash":
+                    digest, oid = hashed(t)
+                    msg, msglen = buf(digest, "hash", tid)
+                else:
+                    msg, msglen = buf(t["message"], "message", tid)
                 ctx, ctxlen = buf(t["context"], "ctx", tid)
-                rnd = t.get("rnd", "0" * 64)
+                if tg["deterministic"]:
+                    rnd, seed = "", "NULL"
+                else:
+                    rnd, seed = struct(t["rnd"], "seed", ps, tid), f"&seed_{tid}"
                 start = f"""
   {struct(t["sk"], "private_key", ps, tid)}
   {struct(t["signature"], "signature", ps, tid)}
   {msg}
   {ctx}
-  {struct(rnd, "seed", ps, tid)}
+  {rnd}
 """
                 if tg["preHash"] == "preHash":
-                    h = hasher(tid, t["hashAlg"])
                     out += (
-                        f"""
-{h.ifdef}
+                        """
   ret.tests++;
 """
                         + start
                         + f"""
-  {h.prep()}
   if (ml_dsa_{ps}_hash_siggen_test ({tid}, &private_key_{tid}, &signature_{tid},
-      hash_{tid}, sizeof(hash_{tid}),
+      hash_{tid}, {msglen},
       ctx_{tid}, {ctxlen},
-      {h.oid}, sizeof({h.oid}),
-      &seed_{tid}))
+      {oid}, sizeof({oid}),
+      {seed}))
      ret.failed++;
-#else
-  /* Skipping test {tid}: hash algorithm unavailable */
-  ret.skipped ++;
-{h.endif}
 """
                     )
                 else:
@@ -265,7 +224,7 @@ results siggen(void) {
   if (ml_dsa_{ps}_siggen_test ({tid}, &private_key_{tid}, &signature_{tid},
       message_{tid}, {msglen},
       ctx_{tid}, {ctxlen},
-      &seed_{tid}))
+      {seed}))
      ret.failed++;
 """
                     )
@@ -287,13 +246,6 @@ def prefix() -> str:
 #include <string.h>
 #include <stdbool.h>
 #include <fips204.h>
-
-#ifdef HAVE_LIBMD
-#include <sha2.h>
-#ifdef HAVE_SHA3
-#include <sha3.h>
-#endif
-#endif
 
 typedef struct {
   int tests;
@@ -319,6 +271,8 @@ typedef struct {
             "hash_verify",
             "sign_with_seed",
             "hash_sign_with_seed",
+            "sign_deterministic",
+            "hash_sign_deterministic",
         ]:
             prefix += f"#define MLDSA_{term} ml_dsa_{pc}_{term}\n"
             suffix += f"#undef MLDSA_{term}\n"

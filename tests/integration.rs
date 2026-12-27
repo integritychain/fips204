@@ -68,6 +68,8 @@ fn bad_sig() {
     // Mutate the good sig by incrementing the bit-packed hint index's final maxval:
     let mut bad_sig: [u8; 2420] = good_sig;
     bad_sig[2419] += 1;
+    // and repeat the last position in the byte this adds (2336 + 59), so the hint stays the same
+    bad_sig[2395] = bad_sig[2394];
 
     assert!(pk.verify(&msg, &good_sig, &[]));
     assert!(!pk.verify(&msg, &bad_sig, &[]));

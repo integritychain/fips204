@@ -103,7 +103,9 @@ MLDSA_siggen_test(int tcId,
                   const ml_dsa_seed *seed) {
   ml_dsa_err err = 0;
   MLDSA_signature newsig;
-  err = MLDSA_sign_with_seed(priv, msg, msglen, ctx, ctxlen, seed, &newsig);
+  /* A deterministic case has no seed */
+  err = seed ? MLDSA_sign_with_seed(priv, msg, msglen, ctx, ctxlen, seed, &newsig)
+             : MLDSA_sign_deterministic(priv, msg, msglen, ctx, ctxlen, &newsig);
   if (err) {
     fprintf(stderr, "sigGen test %d failed with return code %d\n",
             tcId, err);
@@ -129,7 +131,8 @@ MLDSA_hash_siggen_test(int tcId,
                        const ml_dsa_seed *seed) {
   ml_dsa_err err = 0;
   MLDSA_signature newsig;
-  err = MLDSA_hash_sign_with_seed(priv, hash, hashlen, ctx, ctxlen, hashoid, hashoidlen, seed, &newsig);
+  err = seed ? MLDSA_hash_sign_with_seed(priv, hash, hashlen, ctx, ctxlen, hashoid, hashoidlen, seed, &newsig)
+             : MLDSA_hash_sign_deterministic(priv, hash, hashlen, ctx, ctxlen, hashoid, hashoidlen, &newsig);
   if (err) {
     fprintf(stderr, "hash sigGen test %d failed with return code %d\n",
             tcId, err);

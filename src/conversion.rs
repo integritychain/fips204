@@ -678,4 +678,86 @@ mod tests {
         let y_bytes = [0u8; 256];
         let _unused = hint_bit_unpack::<K>(2, &y_bytes); // omega + K must be < 256
     }
+
+    // Algorithm 21 rejects a counter above ω or below the one before it (line 4), a position that is
+    // not above the one before it in its row (line 9), and a nonzero byte after the last position
+    // (line 17). Each case breaks one rule in a valid hint, in every row and at every place, and must
+    // be rejected by that line. Valid hints must be accepted and encode back to the same bytes. The
+    // arrays have 84 bytes, the length of the longest hint (ML-DSA-44).
+    fn check_hint_bit_unpack<const K: usize>(omega: u8) {
+        let (w, n) = (usize::from(omega), usize::from(omega) + K);
+        let unpack = |y: &[u8; 84]| hint_bit_unpack::<K>(omega.into(), &y[..n]);
+        let rejects =
+            |y: &[u8; 84], err: &str| assert_eq!(unpack(y).err(), Some(err), "{:?}", &y[..n]);
+        let accepts = |y: &[u8; 84]| {
+            let mut again = [0u8; 84];
+            hint_bit_pack::<false, K>(omega.into(), &unpack(y).unwrap(), &mut again[..n]);
+            assert_eq!(again, *y);
+        };
+
+        // Row i holds the positions i, 128 + i, 200 + i and 255, so each row starts below the end of
+        // the one before, as it may. Each unused byte is set in turn, alone to 1 and with the last one
+        // to 128 (two of these add up to 0 in a byte), after these positions and in a hint without any
+        let mut four = [0u8; 84];
+        let (positions, counters) = four.split_at_mut(w);
+        for ((row, count), i) in positions.chunks_mut(4).zip(&mut counters[..K]).zip(0u8..) {
+            row.copy_from_slice(&[i, 128 + i, 200 + i, 255]);
+            *count = 4 * i + 4;
+        }
+        for (hint, unused) in [(four, 4 * K..w), ([0; 84], 0..w)] {
+            accepts(&hint);
+            for (i, j, v) in unused.flat_map(|j| [(j, j, 1), (j, w - 1, 128)]) {
+                let mut y = hint;
+                (y[i], y[j]) = (v, v);
+                rejects(&y, "Alg 21b: returns ⊥ (17)");
+            }
+        }
+
+        // All ω positions in row 0, so every counter is ω
+        let mut full = [0u8; 84];
+        full[..w].iter_mut().zip(0u8..).for_each(|(p, j)| *p = j);
+        full[w..n].fill(omega);
+        accepts(&full);
+        // In every row of both, each pair of neighbouring positions made equal, to the lower and to
+        // the higher one (so also 0, 0 and 255, 255), and exchanged
+        let in_four = (1..4 * K).filter(|j| j % 4 != 0).map(|j| (four, j));
+        for (hint, j) in in_four.chain((1..w).map(|j| (full, j))) {
+            let (mut lower, mut higher, mut swapped) = (hint, hint, hint);
+            lower[j] = hint[j - 1];
+            higher[j - 1] = hint[j];
+            swapped.swap(j - 1, j);
+            for y in [lower, higher, swapped] {
+                rejects(&y, "Alg 21a: returns ⊥ (9)");
+            }
+        }
+        for i in 0..K {
+            // The counters from row i on above ω; the counter of row i, which is empty, below the one
+            // before
+            let (mut above, mut below) = (full, full);
+            above[w + i..n].fill(omega + 1);
+            rejects(&above, "Alg 21a: returns ⊥ (4)");
+            below[w + i] = omega - 1;
+            if i > 0 {
+                rejects(&below, "Alg 21a: returns ⊥ (4)");
+            }
+            // Row 0 holds the positions 0, 1, 2, ..., rows 1 to i − 1 one each, and from the first
+            // position of row i to the end of y every byte is larger than the one before: only line 4
+            // stops a read past the end of y. Then the last counter in range and row i ending before
+            // it: row i + 1 takes it as its first position, which is not compared, and reads on
+            let mut far = [0u8; 84];
+            far[..w - i].iter_mut().zip(0u8..).for_each(|(p, j)| *p = j);
+            far[w..w + i].iter_mut().rev().zip((0..omega).rev()).for_each(|(c, v)| *c = v);
+            far[w + i..n].iter_mut().rev().zip((0..=255).rev()).for_each(|(c, v)| *c = v);
+            rejects(&far, "Alg 21a: returns ⊥ (4)");
+            (far[w + i], far[n - 1]) = (u8::try_from(n - 1).unwrap(), 0);
+            rejects(&far, "Alg 21a: returns ⊥ (4)");
+        }
+    }
+
+    #[test]
+    fn hint_bit_unpack_rejects_malformed_hints() {
+        check_hint_bit_unpack::<4>(80);
+        check_hint_bit_unpack::<6>(55);
+        check_hint_bit_unpack::<8>(75);
+    }
 }

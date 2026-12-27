@@ -149,6 +149,7 @@ jobs:
 
   cross:
     strategy:
+      fail-fast: false
       matrix:
         include:
           # ARM32
@@ -165,6 +166,13 @@ jobs:
           - target: powerpc-unknown-linux-gnu
             rust: 1.85  # MSRV
           - target: powerpc-unknown-linux-gnu
+            rust: stable
+          # PPC64 and s390x (64-bit big-endian), RISC-V 64: `build` only compiles them
+          - target: powerpc64-unknown-linux-gnu
+            rust: stable
+          - target: s390x-unknown-linux-gnu
+            rust: stable
+          - target: riscv64gc-unknown-linux-gnu
             rust: stable
     runs-on: ubuntu-latest
     steps:
@@ -261,6 +269,8 @@ jobs:
         run: |
           cargo build -p fips204-ffi
           make -C ffi/tests check
+          # `check` skips the NIST vectors if a file is missing; all 345 cases must have passed
+          test "$(make -C ffi/tests run-nist-tests 2>&1 | grep -cE '^(75 keyGen|90 sigVer|180 sigGen) tests passed')" = 3
       - name: Python NIST vectors
         run: |
           case "$RUNNER_OS" in macOS) ext=dylib ;; *) ext=so ;; esac
@@ -300,6 +310,11 @@ jobs:
         run: cargo test --release ${TARGET:+--target $TARGET}
         env:
           TARGET: ${{ matrix.target }}
+      # With `sha3`'s `asm` feature, which any crate in an application can turn on, Keccak runs in
+      # assembly: always on Apple silicon, and on 64-bit Arm Linux whose processor has SHA-3 instructions
+      - name: Rust tests with sha3's assembly
+        if: matrix.os == 'macos-latest'
+        run: cargo test --release --features sha3/asm
       - name: C library and Python NIST vectors
         if: ${{ !matrix.target }}
         run: |
@@ -309,10 +324,6 @@ jobs:
             macOS) lib=libfips204.dylib; py=python3 ;;
             *) lib=libfips204.so; py=python3 ;;
           esac
-          if ! command -v "$py" > /dev/null; then
-            echo "::warning::no $py on this runner; the Python NIST test is skipped"
-            exit 0
-          fi
           cd ffi/python
           export FIPS204_PYTHON_TESTING_LIBRARY=../../target/release/$lib PYTHONPATH=.
           "$py" test/nist.py
