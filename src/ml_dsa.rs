@@ -312,10 +312,17 @@ pub(crate) fn sign_internal<
         // There is effectively no step 22 due to formatting oddity in spec
 
         // 23: if ||z||∞ ≥ Gamma1 − β or ||r0||∞ ≥ Gamma2 − β then (z, h) ← ⊥    ▷ Validity checks
+        // An attempt whose z is rejected must show no more than that, so it ends before the norm of
+        // r0 is computed. Later tests may show their results: an accepted z and its c are
+        // independent of the key, and w − c·s2 = Az − c·t (CRYSTALS-Dilithium v3.1, appendix B).
         let z_norm = infinity_norm(&z);
-        let r0_norm = infinity_norm(&r0);
         // CTEST is used only for constant-time measurements via `dudect`
-        if !CTEST && ((z_norm >= (gamma1 - beta)) || (r0_norm >= (gamma2 - beta))) {
+        if !CTEST && (z_norm >= (gamma1 - beta)) {
+            kappa_ctr += u16::try_from(L).expect("cannot fail; L is static parameter");
+            continue;
+        }
+        let r0_norm = infinity_norm(&r0);
+        if !CTEST && (r0_norm >= (gamma2 - beta)) {
             kappa_ctr += u16::try_from(L).expect("cannot fail; L is static parameter");
             continue;
             //

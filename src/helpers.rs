@@ -250,10 +250,25 @@ pub(crate) const fn mont_reduce(a: i64) -> i32 {
     debug_assert!(a >= -17_996_808_479_301_632, "mont_reduce input (a)");
     debug_assert!(a <= 17_996_808_470_921_215, "mont_reduce input (b)");
     let t = (a as i32).wrapping_mul(QINV);
+    // `a − t·q` is a multiple of 2^32 (FIPS 204, Appendix A), so its upper half is also the
+    // difference of the upper halves. Xtensa has no carry flag, and there rustc compiles the
+    // borrow of the full subtraction into a branch on whether the lower half of `a` is zero.
+    // Elsewhere the full subtraction stays, as x86-64 vectorizes it and the other form is slower.
+    #[cfg(not(target_arch = "xtensa"))]
     let res = (a - (t as i64).wrapping_mul(Q as i64)) >> 32;
+    #[cfg(target_arch = "xtensa")]
+    let res = upper_halves(a, t);
     debug_assert!(res < (Q as i64), "mont_reduce output 1");
     debug_assert!(-(Q as i64) < res, "mont_reduce output 2");
     res as i32
+}
+
+
+/// `(a − t·q) / 2^32` for a `t·q` that is congruent to `a` modulo 2^32, from the upper halves
+/// alone and in 32 bits, so that nothing needs a borrow
+#[cfg(any(test, target_arch = "xtensa"))]
+const fn upper_halves(a: i64, t: i32) -> i64 {
+    ((a >> 32) as i32).wrapping_sub(((t as i64).wrapping_mul(Q as i64) >> 32) as i32) as i64
 }
 
 
@@ -382,6 +397,23 @@ mod tests {
     #[test]
     #[should_panic(expected = "mont_reduce input (b)")]
     fn mont_reduce_refuses_2_pow_31_q() { let _unused = mont_reduce(i64::from(Q) << 31); }
+
+    // Xtensa builds of `mont_reduce()` take `upper_halves()`, which no other build runs: it must
+    // agree with the full subtraction for lower halves spread over all of 2^32, each with the
+    // smallest and the largest upper half that the assertions accept
+    #[test]
+    #[allow(clippy::cast_possible_truncation)] // low as i32
+    fn upper_halves_agree_with_the_full_subtraction() {
+        let q = i64::from(Q);
+        let (min, max) = (-(q << 31) - q + 1, (q << 31) - 1);
+        for low in (0..1_i64 << 32).step_by(65_521) {
+            let t = (low as i32).wrapping_mul(58_728_449); // as in `mont_reduce()`
+            for high in [(min - low).div_euclid(1 << 32) + 1, 0, (max - low).div_euclid(1 << 32)] {
+                let a = high * (1 << 32) + low;
+                assert_eq!(upper_halves(a, t), i64::from(mont_reduce(a)), "a = {a}");
+            }
+        }
+    }
 
     #[test]
     fn check_zeta() {

@@ -101,8 +101,10 @@ macro_rules! multipart_test {
             assert!(pk == reload(&pk));
             assert!(pk == sk.get_public_key());
             assert!(pk == pk.clone());
-            let (other, _) = $set::KG::keygen_from_seed(&[9u8; 32]);
+            let (other, mut other_sk) = $set::KG::keygen_from_seed(&[9u8; 32]);
             assert!(pk != other);
+            other_sk.clone_from(&sk);
+            assert!(*other_sk.to_bytes() == *sk_bytes);
             // The OS generator gives a fresh key and a fresh signature each time.
             #[cfg(feature = "default-rng")]
             {

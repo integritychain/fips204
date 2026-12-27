@@ -66,6 +66,11 @@ assert in_python == 3, f"fips204.py: the copies of a seed or a key changed: {in_
 in_js = [source("src/traits.rs").count(s) for s in ("OsRng", "OsRng.try_fill_bytes(&mut [0u8; 32])?")]
 assert in_js == [3, 1], f"traits.rs: random bytes of the system can stay in the JavaScript buffer of getrandom: {in_js}"
 
+# Step 23 of signing: an attempt whose z is rejected ends before the norm of r0 is computed
+sign = "".join(map(code, source("src/ml_dsa.rs").split("\n")))
+z_first = re.search(r"gamma1 - beta[^{;]*\{[^}]*continue; *\}.*&r0", sign)
+assert z_first and sign.count("&r0") == 1, "sign_internal(): r0 is tested before z, or with it"
+
 # D: a mask, absolute value, minimum or maximum written without the helper. The branch such a
 # line compiles to is attributed to the line itself, which rules A and B do not look at, so the
 # source is checked. `omega` is a public constant.

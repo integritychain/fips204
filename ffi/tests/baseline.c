@@ -23,6 +23,7 @@ static int run (void) {
   static MLDSA_public_key otherpub;
   static MLDSA_signature sig;
   static MLDSA_signature sig_2;
+  static MLDSA_signature sig_3;
   ml_dsa_seed seed = { { 0 } };
   ml_dsa_seed seed_2 = { { 0 } };
   ml_dsa_err err;
@@ -169,10 +170,17 @@ static int run (void) {
     return 6;
   }
 
-  /* Each of these fails in another place in the library, and must return that error, not 0. */
+  /* Each of these fails in another place in the library, and must return that error, not 0, and
+     leave its output, sig_2 or otherpub, as it was. */
 #define MUST_FAIL(want, call) do { \
+    sig_3 = sig_2; \
+    pub_2 = otherpub; \
     if ((err = call) != want) { \
       fprintf (stderr, "%s should have returned %d, got %d\n", #call, want, err); \
+      return 1; \
+    } \
+    if (memcmp (&sig_3, &sig_2, sizeof(sig_2)) || memcmp (&pub_2, &otherpub, sizeof(otherpub))) { \
+      fprintf (stderr, "%s changed its output\n", #call); \
       return 1; \
     } \
   } while (0)
@@ -237,25 +245,14 @@ static int run (void) {
      eta - (2^c - 1), outside [-eta, eta], so deserialization rejects it. */
   for (int i = 0; i < sizeof(priv_weird.data); i++)
     priv_weird.data[i] = 0xff;
-  err = MLDSA_sign (&priv_weird, msg, msglen, ctx, ctxlen, &sig);
-  if (err != ML_DSA_DESERIALIZATION_ERROR) {
-    fprintf (stderr, "Signing with a private_key of all 0xff octets should have failed with deserialization error, got %d\n", err);
-    return 1;
-  }
+  MUST_FAIL (ML_DSA_DESERIALIZATION_ERROR, MLDSA_sign (&priv_weird, msg, msglen, ctx, ctxlen, &sig_2));
 
   /* The parts of a private key must agree. Here the last byte of t0 is changed. */
   priv_weird = priv;
   priv_weird.data[sizeof(priv_weird.data) - 1] ^= 1;
-  err = MLDSA_sign (&priv_weird, msg, msglen, ctx, ctxlen, &sig);
-  if (err != ML_DSA_DESERIALIZATION_ERROR) {
-    fprintf (stderr, "Signing with an inconsistent private_key should have failed with deserialization error, got %d\n", err);
-    return 1;
-  }
-  err = MLDSA_get_public_key (&priv_weird, &otherpub);
-  if (err != ML_DSA_DESERIALIZATION_ERROR) {
-    fprintf (stderr, "get_public_key() of an inconsistent private_key should have failed with deserialization error, got %d\n", err);
-    return 1;
-  }
+  MUST_FAIL (ML_DSA_DESERIALIZATION_ERROR, MLDSA_sign (&priv_weird, msg, msglen, ctx, ctxlen, &sig_2));
+  MUST_FAIL (ML_DSA_DESERIALIZATION_ERROR, MLDSA_hash_sign (&priv_weird, pub.data, 32, ctx, ctxlen, ML_DSA_SHA2_256, sizeof(ML_DSA_SHA2_256), &sig_2));
+  MUST_FAIL (ML_DSA_DESERIALIZATION_ERROR, MLDSA_get_public_key (&priv_weird, &otherpub));
 
   /* this ought to fail if BitUnpack aborts in pkDecode, but it
      doesn't seem to.  Is it possible that the parameters for
