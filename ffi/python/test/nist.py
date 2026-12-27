@@ -10,6 +10,7 @@ FIPS204_PYTHON_TESTING_LIBRARY=../../target/debug/libfips204.so PYTHONPATH=. pyt
 from __future__ import annotations
 
 import fips204
+import copy
 import gzip
 import json
 import re
@@ -453,6 +454,22 @@ for name, call, given in (
     pub._ffi[name] = function
     for data in (given, ctx):
         assert any(a is data for a in args), f"{name}() copies {data!r}"
+
+# It reads no further than those bytes go, whatever length a subclass of bytes gives.
+class Long(bytes):
+    def __len__(self) -> int:
+        return 1 << 40
+
+
+assert pub.verify(priv.sign(Long(msg), Long(ctx)), msg, ctx), "a false length, sign()"
+sig, hash_sig = priv.sign(msg, ctx), priv.hash_sign(Long(dig), Long(oid), Long(ctx))
+assert pub.verify(sig, Long(msg), Long(ctx)), "a false length, verify()"
+assert pub.hash_verify(hash_sig, dig, oid, ctx), "a false length, hash_sign()"
+assert pub.hash_verify(hash_sig, Long(dig), Long(oid), Long(ctx)), "a false length, hash_verify()"
+
+# copy.deepcopy() of a seed makes no copy that nothing zeroes.
+seed = fips204.Seed()
+assert copy.deepcopy(seed)._seed is seed._seed, "deepcopy() copies a seed"
 
 # A seed or private key zeroes its memory when nothing refers to it any more. Here a bytearray
 # lends the memory, so that it can still be read then.

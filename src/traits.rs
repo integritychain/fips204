@@ -14,6 +14,10 @@ pub(crate) mod sealed {
 
 /// The `KeyGen` trait defines methods for generating public and private key pairs.
 ///
+/// Within one attempt, key generation avoids source-level branches on secret data. Sampling `s_1`
+/// and `s_2` in FIPS 204 `ExpandS` (Algorithm 33) may repeat. The random number generator and `rho`
+/// (stored in the public key) are not treated as secret.
+///
 /// Keep the result where it is returned and borrow the private key from it, as in the examples: a
 /// move, for example by `?` or `unwrap()`, can leave a copy of the key behind that nothing wipes.
 ///
@@ -27,10 +31,7 @@ pub trait KeyGen: sealed::Sealed {
 
 
     /// Generates a public and private key pair specific to this security parameter set.
-    /// This function utilizes the **OS default** random number generator. Within one attempt,
-    /// key generation avoids source-level branches on secret data. Sampling `s_1` and `s_2` in FIPS 204
-    /// `ExpandS` (Algorithm 33) may repeat. The OS random number generator and `rho` (stored
-    /// in the public key) are not treated as secret.
+    /// This function utilizes the **OS default** random number generator.
     ///
     /// # Errors
     /// Returns an error when the random number generator fails.
@@ -59,10 +60,7 @@ pub trait KeyGen: sealed::Sealed {
 
 
     /// Generates a public and private key pair specific to this security parameter set.
-    /// This function utilizes the **provided** random number generator. Within one attempt,
-    /// key generation avoids source-level branches on secret data. Sampling `s_1` and `s_2` in FIPS 204
-    /// `ExpandS` (Algorithm 33) may repeat. The provided random number generator and `rho`
-    /// (stored in the public key) are not treated as secret.
+    /// This function utilizes the **provided** random number generator.
     ///
     /// # Errors
     /// Returns an error when the random number generator fails.
@@ -92,10 +90,7 @@ pub trait KeyGen: sealed::Sealed {
 
 
     /// Generates a public and private key pair specific to this security parameter set
-    /// based on a provided seed. <br>
-    /// Within one attempt, key generation avoids source-level branches on secret data. Sampling `s_1` and
-    /// `s_2` in FIPS 204 `ExpandS` (Algorithm 33) may repeat. `rho`, stored in the public key,
-    /// is not treated as secret.
+    /// based on a provided seed.
     ///
     /// # Examples
     /// ```rust
@@ -125,6 +120,11 @@ pub trait KeyGen: sealed::Sealed {
 
 /// The Signer trait is implemented for the `PrivateKey` struct on each of the security parameter sets.
 ///
+/// Within one attempt, signing avoids source-level branches on secret data. The rejection loop in
+/// FIPS 204 Algorithm 7, `ML-DSA.Sign_internal`, may repeat, so the number of attempts is not
+/// constant. The random number generator and `rho` (stored in the public key) are not treated as
+/// secret.
+///
 /// `ctx` is the FIPS 204 context string, at most 255 bytes. Pass `&[]` unless your protocol defines
 /// one. It is signed with the message, so verification needs the same `ctx`.
 ///
@@ -139,14 +139,10 @@ pub trait Signer: sealed::Sealed {
 
     /// Attempt to sign the given message, returning a digital signature on success, or an error if
     /// something went wrong. This function utilizes the **OS default** random number generator.
-    /// Within one attempt, signing avoids source-level branches on secret data. The rejection loop in
-    /// FIPS 204 Algorithm 7, `ML-DSA.Sign_internal`, may repeat, so the number of attempts is
-    /// not constant. The OS random number generator and `rho` (stored in the public key) are
-    /// not treated as secret.
     ///
     /// # Errors
     /// Returns an error when the random number generator fails or the `ctx` is longer than 255 bytes,
-    /// or when signing exceeds its attempt limit (FIPS 204 Appendix C); propagates internal errors.
+    /// or when signing exceeds its attempt limit (FIPS 204 Appendix C).
     ///
     /// # Examples
     /// ```rust
@@ -175,14 +171,10 @@ pub trait Signer: sealed::Sealed {
 
     /// Attempt to sign the given message, returning a digital signature on success, or an error if
     /// something went wrong. This function utilizes the **provided** random number generator.
-    /// Within one attempt, signing avoids source-level branches on secret data. The rejection loop in
-    /// FIPS 204 Algorithm 7, `ML-DSA.Sign_internal`, may repeat, so the number of attempts is
-    /// not constant. The provided random number generator and `rho` (stored in the public key)
-    /// are not treated as secret.
     ///
     /// # Errors
     /// Returns an error when the random number generator fails or the `ctx` is longer than 255 bytes,
-    /// or when signing exceeds its attempt limit (FIPS 204 Appendix C); propagates internal errors.
+    /// or when signing exceeds its attempt limit (FIPS 204 Appendix C).
     ///
     /// # Examples
     /// ```rust
@@ -214,15 +206,12 @@ pub trait Signer: sealed::Sealed {
 
     /// Attempt to sign the given message, returning a digital signature on success, or an error if
     /// something went wrong. This function utilizes the **provided seed to support (less common)
-    /// deterministic signatures**. Within one attempt, signing avoids source-level branches on secret data.
-    /// The rejection loop in FIPS 204 Algorithm 7, `ML-DSA.Sign_internal`, may repeat, so the
-    /// number of attempts is not constant. `rho`, stored in the public key, is not treated as secret.
-    /// A fixed seed, such as all zeros, makes signing deterministic, which FIPS 204 (section 3.4)
-    /// advises against where side-channel or fault attacks are a concern.
+    /// deterministic signatures**. A fixed seed, such as all zeros, makes signing deterministic, which
+    /// FIPS 204 (section 3.4) advises against where side-channel or fault attacks are a concern.
     ///
     /// # Errors
     /// Returns an error when the `ctx` is longer than 255 bytes, or when signing exceeds its
-    /// attempt limit (FIPS 204 Appendix C); propagates internal errors.
+    /// attempt limit (FIPS 204 Appendix C).
     ///
     /// # Examples
     /// ```rust
@@ -252,12 +241,7 @@ pub trait Signer: sealed::Sealed {
     }
 
 
-    /// As [`Signer::try_sign`], for a message held in several parts, such as a header and a body
-    /// in separate buffers. The parts are hashed in order and nothing is copied to join them. The
-    /// result is the ordinary ML-DSA signature of the joined message, so [`Verifier::verify`]
-    /// accepts it for the joined message. Where one part ends and the next begins is not signed:
-    /// `[b"ab", b"c"]` and `[b"a", b"bc"]` are the same message, and an empty list is the empty
-    /// message. This function utilizes the **OS default** random number generator.
+    /// As [`Signer::try_multipart_sign_with_rng`], with the **OS default** random number generator.
     ///
     /// # Errors
     /// As [`Signer::try_sign`].
@@ -288,9 +272,11 @@ pub trait Signer: sealed::Sealed {
     }
 
 
-    /// As [`Signer::try_sign_with_rng`], for a message held in several parts; see
-    /// [`Signer::try_multipart_sign`]. This function utilizes the **provided** random number
-    /// generator.
+    /// As [`Signer::try_sign_with_rng`], for a message held in several parts, such as a header and a
+    /// body in separate buffers. The parts are hashed in order and nothing is copied to join them.
+    /// The result is the ordinary ML-DSA signature of the joined message. Where one part ends and
+    /// the next begins is not signed: `[b"ab", b"c"]` and `[b"a", b"bc"]` are the same message, and
+    /// an empty list is the empty message.
     ///
     /// # Errors
     /// As [`Signer::try_sign_with_rng`].
@@ -320,8 +306,7 @@ pub trait Signer: sealed::Sealed {
 
 
     /// As [`Signer::try_sign_with_seed`], for a message held in several parts; see
-    /// [`Signer::try_multipart_sign`]. This function utilizes the **provided seed to support (less
-    /// common) deterministic signatures**.
+    /// [`Signer::try_multipart_sign_with_rng`].
     ///
     /// # Errors
     /// As [`Signer::try_sign_with_seed`].
@@ -351,20 +336,10 @@ pub trait Signer: sealed::Sealed {
     }
 
 
-    /// Attempt to sign a precomputed digest, returning a HashML-DSA signature on success, or an
-    /// error if something went wrong. `hash` is `PH(M)` and `hash_oid` is the DER encoding of that
-    /// pre-hash, including the tag and length. [`crate::pre_hash`] provides the NIST CSOR encodings,
-    /// and for those `hash` must be the whole digest. This function does not hash `hash` again. It utilizes the **default OS** random number
-    /// generator. Within one attempt, signing avoids source-level branches on secret data. The rejection loop
-    /// in FIPS 204 Algorithm 7, `ML-DSA.Sign_internal`, may repeat, so the number of attempts is
-    /// not constant. The OS random number generator and `rho` (stored in the public key) are
-    /// not treated as secret.
+    /// As [`Signer::try_hash_sign_with_rng`], with the **OS default** random number generator.
     ///
     /// # Errors
-    /// Returns an error when the random number generator fails, the `ctx` is longer than 255 bytes,
-    /// `hash_oid` does not have the tag and length of a DER-encoded OID (its content is not
-    /// checked), `hash` is not the output length of a [`crate::pre_hash`] OID or is empty or longer
-    /// than 1024 bytes, or signing exceeds its attempt limit; propagates internal errors.
+    /// As [`Signer::try_hash_sign_with_rng`].
     ///
     /// # Examples
     /// ```rust
@@ -398,18 +373,14 @@ pub trait Signer: sealed::Sealed {
 
     /// Attempt to sign a precomputed digest, returning a HashML-DSA signature on success, or an
     /// error if something went wrong. `hash` is `PH(M)` and `hash_oid` is the DER encoding of that
-    /// pre-hash, including the tag and length. [`crate::pre_hash`] provides the NIST CSOR encodings,
-    /// and for those `hash` must be the whole digest. This function does not hash `hash` again. It utilizes the **provided** random number
-    /// generator. Within one attempt, signing avoids source-level branches on secret data. The rejection loop
-    /// in FIPS 204 Algorithm 7, `ML-DSA.Sign_internal`, may repeat, so the number of attempts is
-    /// not constant. The provided random number generator and `rho` (stored in the public key)
-    /// are not treated as secret.
+    /// pre-hash, including the tag and length; see [`crate::pre_hash`] for the encodings and for
+    /// the rules on both. This function does not hash `hash` again. It utilizes the **provided**
+    /// random number generator.
     ///
     /// # Errors
     /// Returns an error when the random number generator fails, the `ctx` is longer than 255 bytes,
-    /// `hash_oid` does not have the tag and length of a DER-encoded OID (its content is not
-    /// checked), `hash` is not the output length of a [`crate::pre_hash`] OID or is empty or longer
-    /// than 1024 bytes, or signing exceeds its attempt limit; propagates internal errors.
+    /// `hash` or `hash_oid` breaks a rule of [`crate::pre_hash`], or signing exceeds its attempt
+    /// limit.
     ///
     /// # Examples
     /// ```rust
@@ -440,21 +411,11 @@ pub trait Signer: sealed::Sealed {
     ) -> Result<Self::Signature, &'static str>;
 
 
-    /// Attempt to sign a precomputed digest, returning a HashML-DSA signature on success, or an
-    /// error if something went wrong. `hash` is `PH(M)` and `hash_oid` is the DER encoding of that
-    /// pre-hash, including the tag and length. [`crate::pre_hash`] provides the NIST CSOR encodings,
-    /// and for those `hash` must be the whole digest. This function does not hash `hash` again. It utilizes the **provided seed to support (less
-    /// common) deterministic signatures**. Within one attempt, signing avoids source-level branches
-    /// on secret data. The rejection loop in FIPS 204 Algorithm 7, `ML-DSA.Sign_internal`, may repeat, so
-    /// the number of attempts is not constant. `rho`, stored in the public key, is not treated
-    /// as secret. A fixed seed, such as all zeros, makes signing deterministic, which FIPS 204
-    /// (section 3.4) advises against where side-channel or fault attacks are a concern.
+    /// As [`Signer::try_hash_sign_with_rng`], with the **provided seed to support (less common)
+    /// deterministic signatures**; see [`Signer::try_sign_with_seed`] for the caution on a fixed seed.
     ///
     /// # Errors
-    /// Returns an error when the `ctx` is longer than 255 bytes, `hash_oid` does not have the tag and
-    /// length of a DER-encoded OID (its content is not checked), `hash` is not the output length of a
-    /// [`crate::pre_hash`] OID or is empty or longer than 1024 bytes, or signing exceeds its attempt
-    /// limit; propagates internal errors.
+    /// As [`Signer::try_hash_sign_with_rng`], except that no random number generator can fail.
     ///
     /// # Examples
     /// ```rust
@@ -512,8 +473,8 @@ pub trait Signer: sealed::Sealed {
 
 // This is for the deterministic signing functions
 // It borrows the signing seed rnd, so that it adds no copy (FIPS 204 §3.6.3).
-struct DummyRng<'a> {
-    data: &'a [u8; 32],
+pub(crate) struct DummyRng<'a> {
+    pub(crate) data: &'a [u8; 32],
 }
 
 impl RngCore for DummyRng<'_> {
@@ -624,11 +585,10 @@ pub trait Verifier: sealed::Sealed {
 
     /// Verifies a HashML-DSA signature over a precomputed digest. `hash` is `PH(M)` and `hash_oid`
     /// is the DER encoding of that pre-hash, including the tag and length; see [`crate::pre_hash`].
-    /// The caller must supply the same digest and OID that were signed. As this function operates on
-    /// purely public data, it does not provide constant-time assurances. Returns `false` when `ctx`
-    /// is longer than 255 bytes, `hash_oid` does not have the tag and length of a DER-encoded OID (its
-    /// content is not checked), `hash` is not the output length of a [`crate::pre_hash`] OID or is
-    /// empty or longer than 1024 bytes, or the signature does not verify.
+    /// The caller must supply the same digest and OID that were signed. As this function operates
+    /// on purely public data, it does not provide constant-time assurances. Returns `false` when
+    /// `ctx` is longer than 255 bytes, `hash` or `hash_oid` breaks a rule of [`crate::pre_hash`],
+    /// or the signature does not verify.
     ///
     /// # Examples
     /// ```rust
@@ -684,12 +644,12 @@ pub trait SerDes: sealed::Sealed {
     type Bytes: AsRef<[u8]>;
 
 
-    /// Produces a byte array of fixed-size specific to the struct being serialized. The key is not
-    /// consumed. The bytes of a private key come wrapped in [`Zeroizing`](crate::Zeroizing), which
-    /// wipes them when dropped; a copy taken out of the wrapper is the caller's to wipe. Use the
-    /// wrapper where it is returned: moving it, for example into `Ok(..)`, `Some(..)` or a `Box`,
-    /// can leave a copy of the bytes behind that nothing wipes. Do not print it with `{:?}`: with
-    /// `zeroize` 1.9.0 or older that shows the bytes.
+    /// Produces a byte array of fixed-size specific to the struct being serialized. The bytes of a
+    /// private key come wrapped in [`Zeroizing`](crate::Zeroizing), which wipes them when dropped;
+    /// a copy taken out of the wrapper is the caller's to wipe. Use the wrapper where it is
+    /// returned: moving it, for example into `Ok(..)`, `Some(..)` or a `Box`, can leave a copy of
+    /// the bytes behind that nothing wipes. Do not print it with `{:?}`: with `zeroize` 1.9.0 or
+    /// older that shows the bytes.
     ///
     /// Encoding undoes the cached transform. Encode a key once when the bytes are
     /// needed, and verify from the `PublicKey` rather than serializing it on each verify.
@@ -717,8 +677,8 @@ pub trait SerDes: sealed::Sealed {
 
 
     /// Reads a byte array of fixed-size specific to the struct being deserialized; performs
-    /// validation. The array is taken by reference, so the call does not copy it. A slice converts
-    /// with `<&[u8; SK_LEN]>::try_from(slice)`, which fails on a wrong length.
+    /// validation. A slice converts with `<&[u8; SK_LEN]>::try_from(slice)`, which fails on a wrong
+    /// length.
     ///
     /// For a public key only the length is checked, so any bytes load. For some, such as all zeros,
     /// anyone can make signatures that verify: take public keys only from an authenticated source.

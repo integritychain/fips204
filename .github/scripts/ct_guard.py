@@ -56,11 +56,11 @@ for f in ("below", "run", "wipe_registers", "wipe_stack"):
     assert re.search(r"#\[inline\(never\)\]\n *(pub\(crate\) )?fn " + f + r"\b", source("src/helpers.rs")), f"{f}(): is not #[inline(never)]"
 # tests/wipe.rs does not notice what the C functions, Python and the random generator of a browser leave,
 # nor in every build that a dropped key no longer wipes the registers. A C function wipes its random seed,
-# and borrows a key where it was made; Python copies a key only when it is asked for the bytes; random
-# bytes of the system come from SystemRng.
+# borrows a key where it was made and copies its bytes, as an assignment can go through the stack; Python
+# copies a key only when it is asked for the bytes; random bytes of the system come from SystemRng.
 assert "self.zeroize();\n        crate::helpers::wipe_registers();" in source("src/types.rs"), "PrivateKey::drop(): does not wipe the key and the registers"
-in_c = [source("ffi/src/lib.rs").count(s) for s in ("Zeroizing::new(", "= &loaded else", "= &fips204::$pc::KG::keygen_from_seed(")]
-assert in_c == [1, 3, 1], f"ffi/src/lib.rs: a random seed is not wiped, or a private key is moved: {in_c}"
+in_c = [source("ffi/src/lib.rs").count(s) for s in ("Zeroizing::new(", "= &loaded else", "= &fips204::$pc::KG::keygen_from_seed(", "private_out.data.copy_from_slice(&")]
+assert in_c == [1, 3, 1, 1], f"ffi/src/lib.rs: a random seed is not wiped, or a private key is moved: {in_c}"
 in_python = source("ffi/python/fips204.py").count("bytes(self")
 assert in_python == 3, f"fips204.py: the copies of a seed or a key changed: {in_python}"
 in_js = [source("src/traits.rs").count(s) for s in ("OsRng", "OsRng.try_fill_bytes(&mut [0u8; 32])?")]

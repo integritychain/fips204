@@ -21,19 +21,18 @@ macro_rules! ensure {
 pub(crate) use ensure; // make available throughout crate
 
 
-/// Returns the result of `work`, and then overwrites the stack and the registers that `work` used,
-/// also after an error or a panic (FIPS 204 §3.6.3).
+/// Runs `work`, and then overwrites the stack and the registers that it used, also after an error
+/// or a panic (FIPS 204 §3.6.3).
 ///
 /// A value that holds a secret is wiped where it lies when it goes out of scope, but the compiler
-/// leaves copies elsewhere: where a value was before it was moved, and where a register was saved. So
-/// every public function that is given or makes a secret does its work in here, and returns what this
-/// function returns. The result then goes straight to the caller's memory; a variable in between
-/// would leave a copy above the part that is overwritten.
+/// leaves copies elsewhere: where a value was before it was moved, and where a register was saved.
+/// So every public function that is given or makes a secret does its work in here, by these rules:
 ///
-/// A function that calls this must not be generic, so that this crate compiles both `work` and the
-/// wipe, with the same settings. A generic function is compiled with the program that calls it. An
-/// unoptimized program would then use more stack for `work` than the optimized wipe overwrites. And
-/// it must not read a secret before: `work` gets a function that draws random bytes, not the bytes.
+/// * It returns what this function returns. A variable in between would leave a copy above the part
+///   that is overwritten.
+/// * It reads no secret itself: `work` gets the random number generator, not its bytes.
+/// * It is not generic. A generic function is compiled with the program that calls it, and in an
+///   unoptimized one `work` could use more stack than the optimized wipe overwrites.
 ///
 /// `WORDS` is the number of 8-byte words that an optimized build overwrites; see `wipe_stack()`.
 pub(crate) fn wipe_after<const WORDS: usize, T>(work: impl FnOnce() -> T) -> T {
@@ -178,6 +177,16 @@ pub(crate) fn center_mod(m: i32) -> i32 {
 }
 
 
+/// `center_mod()` of every coefficient, in place
+pub(crate) fn center(w: &mut [R]) {
+    for row in w {
+        for e in &mut row.0 {
+            *e = center_mod(*e);
+        }
+    }
+}
+
+
 /// # Algorithm 48: `MatrixVectorNTT(M_hat, v_hat)` on page 46.
 /// Matrix by vector multiplication: `w_hat` = `A_hat` mul `u_hat`, times 2^−32; see `inv_ntt()`.
 /// The result is added to `w_hat`, which starts at zero; see `ntt_into()`.
@@ -193,19 +202,6 @@ pub(crate) fn mat_vec_mul_into<const K: usize, const L: usize>(
             }
         }
     }
-}
-
-
-// Note Algorithm 44 has been dissolved into its place of use(s)
-
-/// # Algorithm 46: `AddVectorNTT(v_hat, w_hat)` on page 45.
-/// Computes the sum `v_hat + w_hat` of two vectors `v_hat`, `w_hat` over `𝑇_𝑞`.
-///
-/// **Input**:  `ℓ ∈ ℕ, v_hat ∈ 𝑇_𝑞^ℓ , w_hat ∈ 𝑇_𝑞^ℓ`. <br>
-/// **Output**: `u_hat ∈ 𝑇_𝑞^ℓ`.
-#[must_use]
-pub(crate) fn add_vector_ntt<const K: usize>(v_hat: &[R; K], w_hat: &[R; K]) -> [R; K] {
-    core::array::from_fn(|k| R(core::array::from_fn(|n| v_hat[k].0[n] + w_hat[k].0[n])))
 }
 
 
@@ -301,8 +297,8 @@ mod tests {
     }
 
     // `inv_ntt()` relies on this for every input it is given: the result is congruent modulo q
-    // and strictly inside (−q, q). Checked for every value up to 8·(q−1) in magnitude, about
-    // twice the largest sum a caller passes.
+    // and strictly inside (−q, q). Checked for every value up to 8·(q−1) in magnitude, well above
+    // what any caller passes.
     #[test]
     fn partial_reduce32_on_every_inv_ntt_input() {
         let top = 8 * (Q - 1);
@@ -317,14 +313,10 @@ mod tests {
         assert_eq!(partial_reduce32(-62_914_560), -4_251_641);
     }
 
-    // Private-key serialization centers the canonical coefficients that `inv_ntt()` returns with
-    // `center_mod()`; it used the comparison below. Signing also passes negative values, so the
-    // whole of (−q, q) is checked against m mod± q (section 2.3).
+    // `to_bytes()` of a private key passes values in [0, q), and signing also negative ones, so the
+    // whole of (−q, q) is checked against m mod± q (section 2.3)
     #[test]
     fn center_mod_centers_every_coefficient() {
-        for x in 0..Q {
-            assert_eq!(center_mod(x), if x > Q / 2 { x - Q } else { x }, "center_mod({x})");
-        }
         for x in (1 - Q)..Q {
             let canonical = x.rem_euclid(Q);
             let centered = if canonical > Q / 2 { canonical - Q } else { canonical };

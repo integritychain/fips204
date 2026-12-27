@@ -16,20 +16,18 @@
   The shared object backing this interface has no internal state
   between calls, and should be completely reentrant.
 
-  keygen, sign, sign_deterministic, hash_sign and hash_sign_deterministic
-  are static inline functions in this header, not exported by the
-  library. Callers in other languages call what these call:
-  keygen_from_seed, sign_with_seed or hash_sign_with_seed. A NULL seed
-  takes fresh randomness from the OS RNG, for a random key pair or a
-  hedged signature. An all-zero seed gives a deterministic signature, or
-  a key pair that anyone can compute. FIPS 204 (section 3.4) advises
-  against deterministic signatures where side-channel or fault attacks
-  are a concern.
-
   These functions return 0 (ML_DSA_OK) on success, or a more specific
   non-zero octet on error. After an error, a key or signature struct
-  passed for output still holds what it held before the call. Do not use
-  it, and do not send it.
+  passed for output still holds what it held before the call: do not
+  use it, and do not send it.
+
+  The static inline functions below are not exported by the library:
+  callers in other languages use keygen_from_seed, sign_with_seed and
+  hash_sign_with_seed. A NULL seed takes fresh randomness from the OS
+  RNG, for a random key pair or a hedged signature. An all-zero seed
+  gives a deterministic signature, or a key pair that anyone can compute.
+  FIPS 204 (section 3.4) advises against deterministic signatures where
+  side-channel or fault attacks are a concern.
 */
 #include <stddef.h>
 #include <stdint.h>
@@ -51,17 +49,16 @@ typedef struct ml_dsa_seed {
 } ml_dsa_seed;
 
 
-/* DER-encoded OIDs for convenience for hash_sign and hash_verify. With
-   these, a digest must have the output length of the hash function (32
-   bytes for SHAKE128, 64 for SHAKE256). Of any other OID the library
-   checks only the DER tag and length, and it takes a digest of 1 to 1024
-   bytes, so it also signs a message passed in place of its digest.
+/* DER-encoded OIDs for hash_sign and hash_verify. With these, a digest
+   must have the output length of the hash function (32 bytes for
+   SHAKE128, 64 for SHAKE256). With any other OID, of which only the DER
+   tag and length are checked, a digest has 1 to 1024 bytes. The library
+   cannot tell a digest from a message of that length.
 
-   To keep the strength of the parameter set (FIPS 204 section 5.4), use
-   a digest of at least 32 bytes for ML-DSA-44, 48 for ML-DSA-65 and 64
-   for ML-DSA-87. For any other OID, the hash function itself also needs
-   128, 192 or 256 bits of strength against collisions. The library does
-   not check the strength. */
+   Nor does it check the strength of the digest. To keep that of the
+   parameter set (FIPS 204 section 5.4), use at least 32 bytes for
+   ML-DSA-44, 48 for ML-DSA-65 and 64 for ML-DSA-87, from a hash function
+   with 128, 192 or 256 bits of strength against collisions. */
 static const uint8_t ML_DSA_SHA2_224[]     = { 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x04 };
 static const uint8_t ML_DSA_SHA2_256[]     = { 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01 };
 static const uint8_t ML_DSA_SHA2_384[]     = { 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02 };
@@ -76,12 +73,10 @@ static const uint8_t ML_DSA_SHAKE_128[]    = { 0x06, 0x09, 0x60, 0x86, 0x48, 0x0
 static const uint8_t ML_DSA_SHAKE_256[]    = { 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x0c };
 
 
-/* Keys, seeds and signatures are fixed-size structs, and the library
-   is given no length: a buffer passed as one, input or output, must be
-   a whole struct. A received public key or signature is invalid unless
-   its length is exactly the size of its struct (FIPS 204 section
-   3.6.2). Check this before passing it to a function: the library
-   reads the whole struct and cannot notice bytes added at the end. */
+/* The library is given no length for a key, seed or signature: it always
+   reads or writes the whole struct. So check the length of a received
+   public key or signature first. If it is not exactly the size of the
+   struct, the key or signature is invalid (FIPS 204 section 3.6.2). */
 typedef struct ml_dsa_44_private_key {
   uint8_t data[2560];
 } ml_dsa_44_private_key;

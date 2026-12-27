@@ -6,25 +6,23 @@ use crate::hashing::{
     shake256_wiped,
 };
 use crate::helpers::{
-    add_vector_ntt, center_mod, ensure, full_reduce32, infinity_norm, mat_vec_mul_into,
-    mont_reduce, partial_reduce32,
+    center, ensure, full_reduce32, infinity_norm, mat_vec_mul_into, mont_reduce, partial_reduce32,
 };
 use crate::high_low::{high_bits, low_bits, make_hint, power2round, use_hint};
-use crate::ntt::{inv_ntt, inv_ntt_into, ntt, ntt_into};
+use crate::ntt::{inv_ntt, inv_ntt_into, ntt, ntt_into, undo_ntt};
 use crate::types::{PrivateKey, PublicKey, R, R0, T, T0};
 use crate::{D, Q};
 use rand_core::RngCore;
 use sha3::digest::XofReader;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 
-/// The bound on signing attempts in `sign_internal()`. FIPS 204 Appendix C, Table 3, allows none
-/// below 814; NIST's list of potential corrections of 31 July 2026 raises that to 821. A correct
-/// key reaches it with probability about 2^−256 or less. A private key whose t0 does not match its
-/// other parts can be rejected on every attempt, and without the bound signing would never finish;
-/// `expand_private()` does not load such a key, so the bound is a backstop. It also keeps
-/// κ ≤ 821·ℓ, so the 16-bit counter cannot wrap.
-const MAX_SIGN_ATTEMPTS: u16 = 821;
+/// `sign_internal()` makes at most this many attempts. FIPS 204 Appendix C, Table 3, allows no
+/// limit below 814, and NIST's list of potential corrections of 31 July 2026 raises that to 821. A
+/// correct key reaches it with probability about 2^−256 or less. Without a limit, signing might
+/// never end with a key whose t0 does not match its other parts, but `expand_private()` does not
+/// load such a key. The limit also keeps the 16-bit counter κ from wrapping.
+const MAX_SIGN_ATTEMPTS: usize = 821;
 
 
 /// # Algorithm 1: `ML-DSA.KeyGen()` on page 17.
@@ -145,10 +143,8 @@ fn t_row<const CTEST: bool, const L: usize>(
     expand_a_mul::<CTEST, L>(rho, i, s_1_hat, &mut as1_hat);
     let mut as1 = [R0; 1];
     inv_ntt_into(&as1_hat, &mut as1);
-    let t_not_reduced: [R; 1] = add_vector_ntt(&as1, core::array::from_ref(s_2));
-    let t = [R(core::array::from_fn(|n| full_reduce32(t_not_reduced[0].0[n])))];
-    let ([t_1], [t_0]) = power2round(&t);
-    (t_1, t_0)
+    let t = R(core::array::from_fn(|n| full_reduce32(as1[0].0[n] + s_2.0[n])));
+    power2round(&t)
 }
 
 
@@ -227,31 +223,17 @@ pub(crate) fn sign_internal<
     shake256_wiped(&[cap_k, rnd, mu], &mut rho_prime[..]);
 
     // 8: κ ← 0    ▷ Initialize counter κ
-    let mut kappa_ctr = 0u16;
-
     // 9: (z, h) ← ⊥    ▷ we will handle ⊥ inline with 'continue'
-    let mut z = [R0; L];
-    let mut h: [R; K];
-    let mut c_tilde = [0u8; LAMBDA_DIV4];
-    let mut attempts = 0u16;
-
     // 10: while (z, h) = ⊥ do    ▷ Rejection sampling loop (with continue for ⊥)
-    loop {
-        // Appendix C: stop after MAX_SIGN_ATTEMPTS, and return the same error every time. The
-        // attempts' polynomials and ρ″ wipe themselves on drop; c̃ is wiped here.
-        if attempts == MAX_SIGN_ATTEMPTS {
-            c_tilde.zeroize();
-            return Err("ML-DSA.Sign: too many attempts");
-        }
-        attempts += 1;
-
-        // From here to step 26, secret arrays are written where they stay, not returned or moved:
-        // each is then wiped when it is dropped, and an optimized build leaves no copy of it on the
-        // stack. See `ntt_into()`.
+    // 31: κ ← κ + ℓ    ▷ Increment counter
+    for kappa in (0u16..).step_by(L).take(MAX_SIGN_ATTEMPTS) {
+        //
+        // From here to step 26, `y`, `w`, `z`, `r0` and `c_t_0` are written where they stay, and so
+        // wiped there when they are dropped; see `ntt_into()`.
         //
         // 11: y ← ExpandMask(ρ″, κ)
         let mut y = [R0; L];
-        expand_mask(gamma1, &rho_prime, kappa_ctr, &mut y);
+        expand_mask(gamma1, &rho_prime, kappa, &mut y);
 
         // 12: w ← NTT−1(cap_a_hat ◦ NTT(y))
         let mut w = [R0; K];
@@ -273,6 +255,7 @@ pub(crate) fn sign_internal<
         let mut w1_tilde = [0u8; W1_LEN];
         w1_encode::<K>(gamma2, &w_1, &mut w1_tilde);
         let mut h15 = h256_xof(&[mu, &w1_tilde]);
+        let mut c_tilde = [0u8; LAMBDA_DIV4];
         h15.read(&mut c_tilde);
 
         // 16: c ∈ 𝑅𝑞 ← SampleInBall(c_tilde)    ▷ Verifier’s challenge
@@ -281,31 +264,30 @@ pub(crate) fn sign_internal<
         // 17: c_hat ← NTT(c)
         let c_hat: &T = &ntt(&[c])[0];
 
-        // 18: ⟨⟨c_s_1⟩⟩ ← NTT−1(c_hat ◦ s_1_hat)
-        let mut c_s_1 = [R0; L];
-        challenge_times(c_hat, s_1_hat, &mut c_s_1);
+        // 18: ⟨⟨c_s_1⟩⟩ ← NTT−1(c_hat ◦ s_1_hat)    ▷ in `z`, where step 20 adds y
+        let mut z = [R0; L];
+        challenge_times(c_hat, s_1_hat, &mut z);
 
-        // 19: ⟨⟨c_s_2⟩⟩ ← NTT−1(c_hat ◦ s_2_hat)
-        let mut c_s_2 = [R0; K];
-        challenge_times(c_hat, s_2_hat, &mut c_s_2);
+        // 19: ⟨⟨c_s_2⟩⟩ ← NTT−1(c_hat ◦ s_2_hat)    ▷ in `r0`, which step 21 replaces
+        let mut r0 = [R0; K];
+        challenge_times(c_hat, s_2_hat, &mut r0);
 
-        // Steps 20, 21 and 26 add and subtract secret coefficients: `y` is within ±γ1 and the
-        // `inv_ntt()` results are in [0, q), so nothing nears the limits of an i32. The arithmetic
-        // wraps, as in `partial_reduce32()`, so that a release build with overflow checks on has
-        // no overflow-check branch on these values.
+        // Steps 20, 21 and 26 add and subtract secret coefficients, all within ±q, so nothing nears
+        // the limits of an i32. The arithmetic wraps, as in `partial_reduce32()`, so that a release
+        // build with overflow checks on has no overflow-check branch on these values.
         //
         // 20: z ← y + ⟨⟨c_s_1⟩⟩    ▷ Signer’s response
         for l in 0..L {
-            for (n, z) in z[l].0.iter_mut().enumerate() {
-                *z = partial_reduce32(y[l].0[n].wrapping_add(c_s_1[l].0[n]));
+            for (z, y) in z[l].0.iter_mut().zip(&y[l].0) {
+                *z = partial_reduce32(y.wrapping_add(*z));
             }
         }
 
-        // 21: r0 ← LowBits(w − ⟨⟨c_s_2⟩⟩)
-        let mut r0 = [R0; K];
+        // 21: r0 ← LowBits(w − ⟨⟨c_s_2⟩⟩)    ▷ w keeps the difference, for step 26
         for k in 0..K {
-            for (n, r0) in r0[k].0.iter_mut().enumerate() {
-                *r0 = low_bits(gamma2, partial_reduce32(w[k].0[n].wrapping_sub(c_s_2[k].0[n])));
+            for (r0, w) in r0[k].0.iter_mut().zip(&mut w[k].0) {
+                *w = partial_reduce32(w.wrapping_sub(*r0));
+                *r0 = low_bits(gamma2, *w);
             }
         }
 
@@ -318,12 +300,10 @@ pub(crate) fn sign_internal<
         let z_norm = infinity_norm(&z);
         // CTEST is used only for constant-time measurements via `dudect`
         if !CTEST && (z_norm >= (gamma1 - beta)) {
-            kappa_ctr += u16::try_from(L).expect("cannot fail; L is static parameter");
             continue;
         }
         let r0_norm = infinity_norm(&r0);
         if !CTEST && (r0_norm >= (gamma2 - beta)) {
-            kappa_ctr += u16::try_from(L).expect("cannot fail; L is static parameter");
             continue;
             //
             // 24: else  ... not needed with 'continue'
@@ -334,24 +314,22 @@ pub(crate) fn sign_internal<
         challenge_times(c_hat, t_0_hat, &mut c_t_0);
 
         // 26: h ← MakeHint(−⟨⟨c_t_0⟩⟩, w − ⟨⟨c_s_2⟩⟩ + ⟨⟨c_t_0⟩⟩)    ▷ Signer’s hint
-        h = core::array::from_fn(|k| {
+        let h: [R; K] = core::array::from_fn(|k| {
             R(core::array::from_fn(|n| {
                 make_hint(
                     gamma2,
                     Q.wrapping_sub(c_t_0[k].0[n]), // no reduce
-                    partial_reduce32(
-                        w[k].0[n].wrapping_sub(c_s_2[k].0[n]).wrapping_add(c_t_0[k].0[n]),
-                    ),
+                    partial_reduce32(w[k].0[n].wrapping_add(c_t_0[k].0[n])),
                 )
             }))
         });
 
         // There is effectively no step 27 due to formatting oddity in spec
 
-        // If c·t0 is too large, the `||` below skips counting the hints: the time shows which test
-        // failed, but not where, as `infinity_norm()` reads every coefficient. That test depends
-        // only on c and t0, and t0 need not be regarded as secret (FIPS 204 §6.1). It can fail only
-        // for ML-DSA-44 (elsewhere τ·2^12 < γ2), in about 7 of 10^9 attempts that reach it.
+        // If c·t0 is too large, the `||` below skips counting the hints, so the time shows which
+        // test failed. That test depends only on c and t0, and t0 need not be regarded as secret
+        // (FIPS 204 §6.1). It can fail only for ML-DSA-44 (elsewhere τ·2^12 < γ2), in about 7 of
+        // 10^9 attempts that reach it.
         //
         // 28: if ||⟨⟨c_t_0⟩⟩||∞ ≥ Gamma2 or the number of 1’s in h is greater than ω, then (z, h) ← ⊥
         // CTEST is used only for constant-time measurements via `dudect`
@@ -359,48 +337,38 @@ pub(crate) fn sign_internal<
             && ((infinity_norm(&c_t_0) >= gamma2)
                 || (h.iter().map(|h_i| h_i.0.iter().sum::<i32>()).sum::<i32>() > omega))
         {
-            kappa_ctr += u16::try_from(L).expect("cannot fail; L is static parameter");
             continue;
             // 29: end if
         }
 
         // 30: end if  (not needed as ⊥-related logic uses continue)
 
-        // 31: κ ← κ + ℓ ▷ Increment counter
-        // this is done just prior to each of the 'continue' statements above
-
         // if we made it here, we passed the 'continue' conditions, so have a solution
-        break;
+        // 33: σ ← sigEncode(c_tilde, z mod± q, h)
+        // 34: return σ
+        center(&mut z);
+        return Ok(sig_encode::<CTEST, K, L, LAMBDA_DIV4, SIG_LEN>(
+            gamma1, omega, &c_tilde, &z, &h,
+        ));
 
         // 32: end while
     }
 
-    // 33: σ ← sigEncode(c_tilde, z mod± q, h)
-    // 34: return σ
-    let zmodq: [R; L] =
-        core::array::from_fn(|l| R(core::array::from_fn(|n| center_mod(z[l].0[n]))));
-    Ok(sig_encode::<CTEST, K, L, LAMBDA_DIV4, SIG_LEN>(
-        gamma1, omega, &c_tilde, &zmodq, &h,
-    ))
+    // Appendix C: stop after MAX_SIGN_ATTEMPTS, and return the same error every time
+    Err("ML-DSA.Sign: too many attempts")
 }
 
 
 /// ⟨⟨c·s⟩⟩ ← NTT−1(ĉ ◦ ŝ), for steps 18, 19 and 25 of signing. The product with `s_1` or `s_2` gives
-/// that vector away, so it is written in place; see `ntt_into()`.
+/// that vector away, so it is written in place; see `ntt_into()`. One polynomial after the other
+/// takes less stack than whole vectors.
 fn challenge_times<const N: usize>(c_hat: &T, s_hat: &[T; N], out: &mut [R; N]) {
-    let mut product = [T0; N];
-    challenge_product_into(c_hat, s_hat, &mut product);
-    inv_ntt_into(&product, out);
-}
-
-
-/// ĉ ◦ ŝ, for `challenge_times()`; see `ntt_into()`
-#[inline(never)]
-fn challenge_product_into<const N: usize>(c_hat: &T, s_hat: &[T; N], product: &mut [T; N]) {
-    for (p, s) in product.iter_mut().zip(s_hat) {
-        for (n, e) in p.0.iter_mut().enumerate() {
+    for (s, out) in s_hat.iter().zip(out) {
+        let mut product = [T0];
+        for (n, e) in product[0].0.iter_mut().enumerate() {
             *e = mont_reduce(i64::from(c_hat.0[n]) * i64::from(s.0[n]));
         }
+        inv_ntt_into(&product, core::array::from_mut(out));
     }
 }
 
@@ -579,16 +547,8 @@ pub(crate) fn private_to_public_key<const K: usize, const L: usize>(
     // Extract the pre-computes
     let PrivateKey { rho, tr, s_1_hat, s_2_hat, .. } = sk;
 
-    // Inverse NTT, each coefficient first through `mont_reduce()`; see `inv_ntt()`. Written in
-    // place; see `ntt_into()`
-    let mut s_2_reduced = [T0; K];
-    for (out, w_hat) in s_2_reduced.iter_mut().zip(s_2_hat) {
-        for (o, &e) in out.0.iter_mut().zip(&w_hat.0) {
-            *o = mont_reduce(i64::from(e));
-        }
-    }
     let mut s_2 = [R0; K];
-    inv_ntt_into(&s_2_reduced, &mut s_2);
+    undo_ntt(s_2_hat, &mut s_2);
 
     // 5: t ← NTT−1(cap_a_hat ◦ NTT(s_1)) + s_2    ▷ Compute t = As1 + s2
     // 6: (t_1, t_0) ← Power2Round(t)    ▷ Compress t
@@ -610,10 +570,9 @@ pub(crate) fn private_to_public_key<const K: usize, const L: usize>(
 mod tests {
     use super::*;
 
-    // Signing stops after 821 attempts; see `MAX_SIGN_ATTEMPTS`. `expand_private()` rejects
-    // a key whose t0 does not match, so the key is built here: ML-DSA-44, with each t0 coefficient
-    // 2^12 or −2^12 + 1 at random. With this µ and rnd 12 every attempt is rejected, and before the
-    // limit signing never returned.
+    // Signing stops after 821 attempts; see `MAX_SIGN_ATTEMPTS`. `expand_private()` rejects a key
+    // whose t0 does not match, so the key is built here: ML-DSA-44, with each t0 coefficient 2^12
+    // or −2^12 + 1 at random. With this µ and rnd 12 every attempt is rejected.
     #[test]
     fn sign_attempt_limit_44() {
         let (_pk, mut sk) = key_gen_internal::<false, 4, 4, 1312>(2, &[9u8; 32]);

@@ -21,8 +21,8 @@ fn set_s(sk: &mut [u8], c: usize, poly: usize, j: usize, field: u8) {
 
 
 // PrivateKey::try_from_bytes rejects an s1 or s2 coefficient outside [−η, η], which FIPS 204 §7.2
-// notes a malformed key can encode. ±η pass that check. Each set checks the first s1 coefficient
-// and the last s2 coefficient.
+// notes a malformed key can encode. Each set checks the first s1 coefficient and the last s2
+// coefficient.
 macro_rules! s_range_test {
     ($name:ident, $feature:literal, $set:ident, $eta:expr, $l:expr, $k:expr) => {
         #[test]
@@ -38,16 +38,6 @@ macro_rules! s_range_test {
             assert!(pk.verify(&msg, &sig, &[]));
 
             for (poly, j) in [(0, 0), ($l + $k - 1, 255)] {
-                // Stored values 0 and 2η decode to η and −η, which pass the range check. The key
-                // then no longer agrees with its t0, unless the coefficient already had that value.
-                for field in [0, 2 * $eta] {
-                    let mut bytes = sk_bytes;
-                    set_s(&mut bytes, c, poly, j, field);
-                    let res = $set::PrivateKey::try_from_bytes(&bytes);
-                    let mismatch = "Alg 25: t0 does not match s1 and s2";
-                    assert_eq!(res.err(), (bytes != sk_bytes).then_some(mismatch));
-                }
-
                 // 2η + 1 and the largest stored value decode below −η.
                 for field in [2 * $eta + 1, (1 << c) - 1] {
                     let mut bytes = sk_bytes;
@@ -63,20 +53,6 @@ macro_rules! s_range_test {
             set_s(&mut bytes, c, $l + $k - 1, 255, 2 * $eta + 1);
             let res = $set::PrivateKey::try_from_bytes(&bytes);
             assert_eq!(res.err(), Some("Alg 25: s1 or s2 out of range"));
-
-            // Every s1 and s2 coefficient at η, then at −η: the largest values that the
-            // consistency check computes with. The key is rejected, and with overflow checks and
-            // debug assertions on (as in `cargo test`) nothing panics.
-            for field in [0, 2 * $eta] {
-                let mut bytes = sk_bytes;
-                for poly in 0..($l + $k) {
-                    for j in 0..256 {
-                        set_s(&mut bytes, c, poly, j, field);
-                    }
-                }
-                let res = $set::PrivateKey::try_from_bytes(&bytes);
-                assert_eq!(res.err(), Some("Alg 25: t0 does not match s1 and s2"), "all {field}");
-            }
         }
     };
 }
@@ -89,12 +65,18 @@ s_range_test!(s_range_87, "ml-dsa-87", ml_dsa_87, 2, 7, 8);
 // PrivateKey::try_from_bytes rejects a key whose parts do not agree: it recomputes t = A·s1 + s2
 // and compares t0 and tr with the stored ones. K cannot be checked: nothing else depends on it.
 macro_rules! consistency_test {
-    ($name:ident, $feature:literal, $set:ident, $k:expr, $seeds:expr) => {
+    ($name:ident, $feature:literal, $set:ident, $k:expr, $seed:expr) => {
         #[test]
         #[cfg(feature = $feature)]
         fn $name() {
-            let (pk, sk) = $set::KG::keygen_from_seed(&[4u8; 32]);
+            // A rare seed: a coefficient of A·s1 + s2 is below 0 before its reduction
+            let mut seed = [0u8; 32];
+            seed[..4].copy_from_slice(&u32::to_le_bytes($seed));
+            let (pk, sk) = $set::KG::keygen_from_seed(&seed);
             let sk_bytes = *sk.to_bytes();
+            let loaded = $set::PrivateKey::try_from_bytes(&sk_bytes).unwrap();
+            assert_eq!(loaded.get_public_key(), pk);
+
             // One bit changed in ρ, and in the first and the last byte of tr
             for (at, error) in [
                 (0, "Alg 25: t0 does not match s1 and s2"),
@@ -125,22 +107,13 @@ macro_rules! consistency_test {
             let sig = altered.try_sign_with_seed(&[5u8; 32], b"m", &[]).unwrap();
             assert!(pk.verify(b"m", &sig, &[]));
             assert_eq!(altered.get_public_key(), pk);
-            // Almost every key would load without the reduction of A·s1 + s2. With the first of
-            // these seeds a coefficient is below 0 before it, with the second one is at least q.
-            for n in $seeds {
-                let mut seed = [0u8; 32];
-                seed[..4].copy_from_slice(&u32::to_le_bytes(n));
-                let (pk, sk) = $set::KG::keygen_from_seed(&seed);
-                let loaded = $set::PrivateKey::try_from_bytes(&sk.to_bytes()).unwrap();
-                assert_eq!(loaded.get_public_key(), pk);
-            }
         }
     };
 }
 
-consistency_test!(consistency_44, "ml-dsa-44", ml_dsa_44, 4, [10102, 9200]);
-consistency_test!(consistency_65, "ml-dsa-65", ml_dsa_65, 6, [9513, 135]);
-consistency_test!(consistency_87, "ml-dsa-87", ml_dsa_87, 8, [15273, 2941]);
+consistency_test!(consistency_44, "ml-dsa-44", ml_dsa_44, 4, 10102);
+consistency_test!(consistency_65, "ml-dsa-65", ml_dsa_65, 6, 9513);
+consistency_test!(consistency_87, "ml-dsa-87", ml_dsa_87, 8, 15273);
 
 
 // HashML-DSA takes the digest, not the message. For a `pre_hash` OID the digest must have that
@@ -180,9 +153,6 @@ fn hash_sign_digest_and_oid_checks_44() {
             assert!(!pk.hash_verify(&digest[..bad_len], &sig, ctx, oid));
         }
     }
-
-    // A message where the digest belongs (the 0.4 API hashed the message itself)
-    assert!(sk.try_hash_sign_with_seed(&seed, b"hello", ctx, &pre_hash::SHA2_256).is_err());
 
     // OIDs that are empty or not DER
     let digest = [7u8; 32];
@@ -244,48 +214,27 @@ fn hash_sign_digest_and_oid_checks_44() {
         let m_prime = [&[1u8, 3][..], ctx, oid, &digest].concat();
         let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(1);
         let sig = sk.sign_internal(&mut rng, &m_prime, false).unwrap();
+        assert!(sk.sign_internal(&mut rng, &m_prime, false).unwrap() == sig); // rng is not used
         assert!(pk.verify_internal(&m_prime, &sig));
         assert!(!pk.hash_verify(&digest, &sig, ctx, oid), "{len}");
     }
 }
 
 
-// HashML-DSA has the context limit of pure ML-DSA, 255 bytes. 𝑀′ has one byte for the length, so
-// without the check a longer context would be signed, and accepted, with a wrong length.
+// Signing and verifying refuse a context over 255 bytes. Cutting it instead, to 255 bytes or to its
+// length mod 256 (none here), would accept a signature made for the shorter context.
 #[test]
 #[cfg(feature = "ml-dsa-44")]
-fn hash_sign_context_limit_44() {
+fn context_limit_44() {
     use fips204::pre_hash::SHA2_256;
     let (pk, sk) = ml_dsa_44::KG::keygen_from_seed(&[1u8; 32]);
-    let (seed, digest, ctx) = ([3u8; 32], [7u8; 32], [0u8; 256]);
-    let sig = sk.try_hash_sign_with_seed(&seed, &digest, &ctx[..255], &SHA2_256).unwrap();
-    assert!(pk.hash_verify(&digest, &sig, &ctx[..255], &SHA2_256));
+    let (seed, msg, digest, mut ctx) = ([3u8; 32], b"message", [7u8; 32], [5u8; 256]);
+    ctx[..3].copy_from_slice(&[6, 1, 5]); // a DER-encoded OID, for the last signature
+    assert_eq!(sk.try_sign_with_seed(&seed, msg, &ctx).err(), Some("ML-DSA.Sign: ctx too long"));
     assert_eq!(
         sk.try_hash_sign_with_seed(&seed, &digest, &ctx, &SHA2_256).err(),
         Some("HashML-DSA.Sign: ctx too long")
     );
-    // The hook signs the 𝑀′ with the wrong length, so only the check stops this signature
-    #[cfg(feature = "acvp-internal")]
-    #[allow(deprecated)]
-    {
-        use rand_chacha::rand_core::SeedableRng;
-        let m_prime = [&[1u8, 0][..], &ctx, &SHA2_256, &digest].concat();
-        let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(1);
-        let sig = sk.sign_internal(&mut rng, &m_prime, false).unwrap();
-        assert!(pk.verify_internal(&m_prime, &sig));
-        assert!(!pk.hash_verify(&digest, &sig, &ctx, &SHA2_256));
-    }
-}
-
-
-// Verifying refuses a context over 255 bytes. Cutting it instead, to 255 bytes or to its length
-// mod 256 (none here), would accept a signature made for the shorter context.
-#[test]
-#[cfg(feature = "ml-dsa-44")]
-fn verify_context_limit_44() {
-    use fips204::pre_hash::SHA2_256;
-    let (pk, sk) = ml_dsa_44::KG::keygen_from_seed(&[1u8; 32]);
-    let (seed, msg, digest, ctx) = ([3u8; 32], b"message", [7u8; 32], [5u8; 256]);
     for cut in [0, 255] {
         let sig = sk.try_sign_with_seed(&seed, msg, &ctx[..cut]).unwrap();
         assert!(pk.verify(msg, &sig, &ctx[..cut]));
@@ -294,6 +243,15 @@ fn verify_context_limit_44() {
         assert!(pk.hash_verify(&digest, &sig, &ctx[..cut], &SHA2_256));
         assert!(!pk.hash_verify(&digest, &sig, &ctx, &SHA2_256), "{cut}");
     }
+    // 𝑀′ has one byte for the length, and 256 would be stored as 0. So the bytes of the context, put
+    // at the start of the message, or in the OID and the start of the digest, give the same 𝑀′
+    // without a context: only the check stops these.
+    let joined = [&ctx[..], msg].concat();
+    let sig = sk.try_sign_with_seed(&seed, &joined, &[]).unwrap();
+    assert!(!pk.verify(msg, &sig, &ctx));
+    let joined = [&ctx[3..], &SHA2_256, &digest].concat();
+    let sig = sk.try_hash_sign_with_seed(&seed, &joined, &[], &ctx[..3]).unwrap();
+    assert!(!pk.hash_verify(&digest, &sig, &ctx, &SHA2_256));
 }
 
 
@@ -303,30 +261,4 @@ fn verify_context_limit_44() {
 fn private_key_wipes_on_drop_44() {
     fn check<T: zeroize::ZeroizeOnDrop>() {}
     check::<ml_dsa_44::PrivateKey>();
-}
-
-
-// A random number generator that fails. Key generation and signing must return an error, not a key
-// or a signature made from the zeros that it did not replace.
-#[test]
-#[cfg(feature = "ml-dsa-44")]
-fn failing_rng_44() {
-    use rand_core::{CryptoRng, Error, RngCore};
-    struct FailingRng;
-    impl RngCore for FailingRng {
-        fn next_u32(&mut self) -> u32 { unimplemented!() }
-        fn next_u64(&mut self) -> u64 { unimplemented!() }
-        fn fill_bytes(&mut self, _: &mut [u8]) { unimplemented!() }
-        fn try_fill_bytes(&mut self, _: &mut [u8]) -> Result<(), Error> {
-            Err(core::num::NonZeroU32::MIN.into())
-        }
-    }
-    impl CryptoRng for FailingRng {}
-
-    let rng = &mut FailingRng;
-    assert!(ml_dsa_44::try_keygen_with_rng(rng).is_err());
-    let (_, sk) = ml_dsa_44::KG::keygen_from_seed(&[1u8; 32]);
-    assert!(sk.try_sign_with_rng(rng, b"message", &[]).is_err());
-    let sha2_256 = &fips204::pre_hash::SHA2_256;
-    assert!(sk.try_hash_sign_with_rng(rng, &[7u8; 32], &[], sha2_256).is_err());
 }

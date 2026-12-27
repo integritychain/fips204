@@ -74,9 +74,9 @@
 // Algorithm 41 NTT(w) on page 43                           --> ntt.rs
 // Algorithm 42 NTT−1(wˆ) on page 44                        --> ntt.rs
 // Algorithm 43 BitRev8(m) on page 44                       --> not needed (precomputed zeta table)
-// Algorithm 44 AddNTT(a,b)̂ on page 45                      --> helpers.rs within 46:AddVectorNTT
+// Algorithm 44 AddNTT(a,b)̂ on page 45                      --> not implemented standalone
 // Algorithm 45 MultiplyNTT(a,b)̂ on page 45                 --> helpers.rs
-// Algorithm 46 AddVectorNTT(v,w) on page 45                --> helpers.rs
+// Algorithm 46 AddVectorNTT(v,w) on page 45                --> not implemented standalone
 // Algorithm 47 ScalarVectorNTT(c,v)̂ on page 46             --> not implemented standalone
 // Algorithm 48 MatrixVectorNTT(M,v) on page 46             --> helpers.rs
 // Algorithm 49 MontgomeryReduce(a) on page 50              --> helpers.rs
@@ -127,12 +127,11 @@ pub use crate::types::pre_hash;
 /// rather than absorbed into the internal message representative.
 const MAX_PREHASH_LEN: usize = 1024;
 
-/// Checks the pre-hash inputs of HashML-DSA sign and verify (Algorithms 4 and 5). `hash_oid`
-/// must be a DER-encoded OID (tag 0x06, short-form length, content), so that 𝑀′ fixes where the
-/// OID ends and the digest begins. For an OID in [`pre_hash`], `hash` must be exactly as long as
-/// that function's output: the library does not hash, so this catches a message passed where its
-/// digest belongs. Any other OID takes a digest of 1 to 1024 bytes; of the OID itself only the tag
-/// and length are checked.
+/// Checks the pre-hash inputs of HashML-DSA sign and verify (Algorithms 4 and 5). `hash_oid` must
+/// have the tag 0x06 and the short-form length of a DER-encoded OID, so that 𝑀′ fixes where the OID
+/// ends and the digest begins. For an OID in [`pre_hash`], `hash` must be exactly as long as that
+/// function's output: the library does not hash, so this catches a message passed where its digest
+/// belongs. Any other OID takes a digest of 1 to 1024 bytes.
 fn check_pre_hash(hash: &[u8], hash_oid: &[u8]) -> Result<(), &'static str> {
     helpers::ensure!(!hash_oid.is_empty(), "HashML-DSA.Sign: OID is empty");
     helpers::ensure!(
@@ -236,10 +235,8 @@ macro_rules! functionality {
         /// # Algorithm 1: `ML-DSA.KeyGen()` on page 17.
         /// Generates a public-private key pair specific to this security parameter set.
         ///
-        /// This function utilizes the **default OS** random number generator. Within one attempt,
-        /// key generation avoids source-level branches on secret data. Sampling `s_1` and `s_2` in FIPS 204
-        /// `ExpandS` (Algorithm 33) may repeat. The OS random number generator and `rho` (stored
-        /// in the public key) are not treated as secret.
+        /// This function utilizes the **default OS** random number generator; see
+        /// [`crate::traits::KeyGen`].
         ///
         /// **Output**: Public key struct and private key struct.
         ///
@@ -270,10 +267,8 @@ macro_rules! functionality {
         /// # Algorithm 1: `ML-DSA.KeyGen()` on page 17.
         /// Generates a public and private key pair specific to this security parameter set.
         ///
-        /// This function utilizes the **provided** random number generator. Within one attempt,
-        /// key generation avoids source-level branches on secret data. Sampling `s_1` and `s_2` in FIPS 204
-        /// `ExpandS` (Algorithm 33) may repeat. The provided random number generator and `rho`
-        /// (stored in the public key) are not treated as secret.
+        /// This function utilizes the **provided** random number generator; see
+        /// [`crate::traits::KeyGen`].
         ///
         /// **Output**: Public key struct and private key struct.
         ///
@@ -368,10 +363,7 @@ macro_rules! functionality {
                 // 6: if rnd = NULL then
                 // 7:   return ⊥    ▷ return an error indication if random bit generation failed
                 // 8: end if
-                let mut rnd = |rnd: &mut [u8]| {
-                    rng.try_fill_bytes(rnd)
-                        .map_err(|_| "ML-DSA.Sign: random number generator failed")
-                };
+                // --> done in `sign_with()`
 
                 // 9:  (blank line in spec)
 
@@ -382,7 +374,7 @@ macro_rules! functionality {
 
                 // 11: 𝜎 ← ML-DSA.Sign_internal(𝑠𝑘, 𝑀 ′ , 𝑟𝑛𝑑)
                 // 12: return 𝜎
-                self.sign_with(&mut rnd, &mu)
+                self.sign_with(rng.as_rngcore(), &mu)
             }
 
 
@@ -397,8 +389,7 @@ macro_rules! functionality {
             ///
             /// # Errors
             /// Returns an error when the random number generator fails, the context is too long,
-            /// the OID does not have a DER tag and length, the digest length does not match a
-            /// [`crate::pre_hash`] OID or is empty or exceeds 1024 bytes, or signing exceeds its
+            /// the digest or the OID breaks a rule of [`crate::pre_hash`], or signing exceeds its
             /// attempt limit.
             fn try_hash_sign_with_rng(
                 &self, rng: &mut impl CryptoRngCore, hash: &[u8], ctx: &[u8], hash_oid: &[u8],
@@ -416,10 +407,7 @@ macro_rules! functionality {
                 // 6: if rnd = NULL then
                 // 7:   return ⊥    ▷ return an error indication if random bit generation failed
                 // 8: end if
-                let mut rnd = |rnd: &mut [u8]| {
-                    rng.try_fill_bytes(rnd)
-                        .map_err(|_| "HashML-DSA.Sign: random number generator failed")
-                };
+                // --> done in `sign_with()`
 
                 // 9:  (blank line in spec)
                 // steps 10-22 are performed outside of this module
@@ -432,7 +420,7 @@ macro_rules! functionality {
 
                 // 24: 𝜎 ← ML-DSA.Sign_internal(𝑠𝑘, 𝑀 ′ , 𝑟𝑛𝑑)
                 // 25: return 𝜎
-                self.sign_with(&mut rnd, &mu)
+                self.sign_with(rng.as_rngcore(), &mu)
             }
 
 
@@ -444,16 +432,16 @@ macro_rules! functionality {
 
 
         impl PrivateKey {
-            /// Algorithm 7, with functions that give rnd and µ (step 6). `try_multipart_sign_with_rng`,
-            /// `try_hash_sign_with_rng` and the `sign_internal` and `sign_mu` hooks all end here.
+            /// Algorithm 7, with the generator of rnd and a function that gives µ (step 6). Every
+            /// way to sign ends here, also the ACVP hooks below.
             fn sign_with(
-                &self, fill: &mut dyn FnMut(&mut [u8]) -> Result<(), &'static str>,
-                mu: &dyn Fn() -> [u8; 64],
+                &self, rng: &mut dyn RngCore, mu: &dyn Fn() -> [u8; 64],
             ) -> Result<[u8; SIG_LEN], &'static str> {
                 helpers::wipe_after::<WIPE_SIGN, _>(|| {
                     // rnd is wiped when it goes out of scope (FIPS 204 §3.6.3)
                     let mut rnd = zeroize::Zeroizing::new([0u8; 32]);
-                    fill(&mut rnd[..])?;
+                    rng.try_fill_bytes(&mut rnd[..])
+                        .map_err(|_| "ML-DSA.Sign: random number generator failed")?;
                     let mu = mu();
                     ml_dsa::sign_internal::<CTEST, K, L, LAMBDA_DIV4, SIG_LEN, W1_LEN>(
                         BETA, GAMMA1, GAMMA2, OMEGA, TAU, self, &mu, &rnd,
@@ -534,9 +522,8 @@ macro_rules! functionality {
 
 
         impl PublicKey {
-            /// Algorithm 8, with a function that gives µ (step 7). `multipart_verify`, `hash_verify`
-            /// and the `verify_internal` and `verify_mu` hooks all end here, so that they use the same
-            /// parameters.
+            /// Algorithm 8, with a function that gives µ (step 7). Every way to verify ends here,
+            /// also the ACVP hooks below.
             fn verify_with(&self, mu: &dyn Fn() -> [u8; 64], sig: &[u8; SIG_LEN]) -> bool {
                 // As a `usize`: the unused part of a register that holds a `bool` can contain other
                 // data, and the wipe saves that register on the stack
@@ -596,14 +583,8 @@ macro_rules! functionality {
             fn sign_hook(
                 &self, rng: &mut impl CryptoRngCore, mu: &dyn Fn() -> [u8; 64], hedged: bool,
             ) -> Result<[u8; SIG_LEN], &'static str> {
-                let mut rnd = |rnd: &mut [u8]| {
-                    if hedged {
-                        rng.try_fill_bytes(rnd)
-                            .map_err(|_| "ML-DSA.Sign_internal: random number generator failed")?;
-                    }
-                    Ok(())
-                };
-                self.sign_with(&mut rnd, mu)
+                let zeros = &mut crate::traits::DummyRng { data: &[0u8; 32] };
+                self.sign_with(if hedged { rng.as_rngcore() } else { zeros }, mu)
             }
         }
 
@@ -658,35 +639,17 @@ macro_rules! functionality {
                     // Extract the pre-computes
                     let PrivateKey { rho, cap_k, tr, s_1_hat, s_2_hat, t_0_hat } = self;
 
-                    // Inverse NTT, each coefficient first through `mont_reduce()`; see `inv_ntt()`
-                    let s_1: [types::R; L] = ntt::inv_ntt(&core::array::from_fn(|l| {
-                        types::T(core::array::from_fn(|n| {
-                            helpers::mont_reduce(i64::from(s_1_hat[l].0[n]))
-                        }))
-                    }));
+                    let mut s_1 = [types::R0; L];
+                    let mut s_2 = [types::R0; K];
+                    let mut t_0 = [types::R0; K];
+                    ntt::undo_ntt(s_1_hat, &mut s_1);
+                    ntt::undo_ntt(s_2_hat, &mut s_2);
+                    ntt::undo_ntt(t_0_hat, &mut t_0);
+
                     // correct each coeff such that they are centered around 0
-                    let s_1: [types::R; L] = core::array::from_fn(|l| {
-                        types::R(core::array::from_fn(|n| helpers::center_mod(s_1[l].0[n])))
-                    });
-
-                    let s_2: [types::R; K] = ntt::inv_ntt(&core::array::from_fn(|k| {
-                        types::T(core::array::from_fn(|n| {
-                            helpers::mont_reduce(i64::from(s_2_hat[k].0[n]))
-                        }))
-                    }));
-                    let s_2: [types::R; K] = core::array::from_fn(|k| {
-                        types::R(core::array::from_fn(|n| helpers::center_mod(s_2[k].0[n])))
-                    });
-
-
-                    let t_0: [types::R; K] = ntt::inv_ntt(&core::array::from_fn(|k| {
-                        types::T(core::array::from_fn(|n| {
-                            helpers::mont_reduce(i64::from(t_0_hat[k].0[n]))
-                        }))
-                    }));
-                    let t_0: [types::R; K] = core::array::from_fn(|k| {
-                        types::R(core::array::from_fn(|n| helpers::center_mod(t_0[k].0[n])))
-                    });
+                    helpers::center(&mut s_1);
+                    helpers::center(&mut s_2);
+                    helpers::center(&mut t_0);
 
                     // In a wrapper that wipes the bytes when the caller drops it
                     let mut sk = crate::Zeroizing::new([0u8; SK_LEN]);
@@ -724,11 +687,8 @@ macro_rules! functionality {
                 let PublicKey { rho, tr: _tr, t1_d2_hat } = self;
 
                 // reconstruct t1_d2 then t1
-                let t1_d2: [types::R; K] = ntt::inv_ntt(&core::array::from_fn(|k| {
-                    types::T(core::array::from_fn(|n| {
-                        helpers::mont_reduce(i64::from(t1_d2_hat[k].0[n]))
-                    }))
-                }));
+                let mut t1_d2 = [types::R0; K];
+                ntt::undo_ntt(t1_d2_hat, &mut t1_d2);
 
                 let t1: [types::R; K] = core::array::from_fn(|k| {
                     types::R(core::array::from_fn(|n| t1_d2[k].0[n] >> D))
@@ -815,8 +775,8 @@ macro_rules! functionality {
                     for ph in [pre_hash::SHA2_256, pre_hash::SHA2_512, pre_hash::SHAKE_128] {
                         let mut hash = [0u8; 64];
                         let hashlen = digest(&message1, &ph, &mut hash).unwrap();
-                        let sig = sk.try_hash_sign(&hash[0..hashlen], &[], &ph).unwrap();
-                        let v2 = pk.hash_verify(&hash[0..hashlen], &sig, &[], &ph);
+                        let sig = sk.try_hash_sign(&hash[0..hashlen], b"ctx", &ph).unwrap();
+                        let v2 = pk.hash_verify(&hash[0..hashlen], &sig, b"ctx", &ph);
                         assert!(v2);
                         assert!(sk.try_hash_sign(&hash[0..hashlen], &[], &[]).is_err());
                         assert!(!pk.hash_verify(&hash[0..hashlen], &sig, &[], &[]));

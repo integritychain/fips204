@@ -137,8 +137,7 @@ macro_rules! parameter_set {
                 let msg = slice_from_c_buf!(message, message_size);
                 let ctx = slice_from_c_buf!(context, context_size);
 
-                // The key is borrowed from the result, not moved out of it, so that it is wiped
-                // where it was loaded
+                // Borrowed, as in get_public_key()
                 let loaded = fips204::$pc::PrivateKey::try_from_bytes(&private.data);
                 let Ok(privkey) = &loaded else {
                     return ret::DESERIALIZATION_ERROR;
@@ -179,8 +178,7 @@ macro_rules! parameter_set {
                 let ctx = slice_from_c_buf!(context, context_size);
                 let hoid = slice_from_c_buf!(hash_oid, hash_oid_size);
 
-                // The key is borrowed from the result, not moved out of it, so that it is wiped
-                // where it was loaded
+                // Borrowed, as in get_public_key()
                 let loaded = fips204::$pc::PrivateKey::try_from_bytes(&private.data);
                 let Ok(privkey) = &loaded else {
                     return ret::DESERIALIZATION_ERROR;

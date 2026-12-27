@@ -173,6 +173,9 @@ class _Secret(ctypes.Structure):
     def __del__(self) -> None:
         ctypes.memset(ctypes.byref(self), 0, ctypes.sizeof(self))
 
+    def __deepcopy__(self, memo: Dict[int, Any]) -> _Secret:
+        return self  # ctypes would copy it by way of a bytes object, which stays in memory
+
 
 class _Seed(_Secret):
     _fields_ = [("data", ctypes.c_uint8 * 32)]
@@ -187,6 +190,28 @@ class Err(enum.IntEnum):
     SIGN_ERROR = 5
     VERIFICATION_ERROR = 6
     VERIFICATION_FAILURE = 7
+
+
+def _sized(name: str, data: bytes) -> Tuple[bytes, int]:
+    """The two arguments that C takes for `data`: the bytes themselves, without a copy, and how many
+    there are. That is not len(data): a subclass of bytes can give any number, and C would read on."""
+    if not isinstance(data, bytes):
+        raise TypeError(f"{name} must be of type bytes, not {type(data)}")
+    return data, bytes.__len__(data)
+
+
+def _rnd(hedged: Union[bool, Seed, bytes]) -> Optional[_Seed]:
+    """The seed that C takes for `hedged`: with None the library draws random bytes, and zeros
+    give a deterministic signature."""
+    if hedged is True:
+        return None
+    if hedged is False:
+        return _Seed()
+    if isinstance(hedged, bytes):
+        hedged = Seed(hedged)
+    if not isinstance(hedged, Seed):
+        raise TypeError(f"hedged must be bool, Seed or bytes, got {type(hedged)}")
+    return hedged._seed
 
 
 class Seed:
@@ -271,14 +296,7 @@ class PublicKey:
             raise TypeError(
                 f"{self}.verify wants a signature of type bytes, got {type(sig)}"
             )
-        if not isinstance(message, bytes):
-            raise TypeError(
-                f"{self}.verify wants a message of type bytes, got {type(message)}"
-            )
-        if not isinstance(context, bytes):
-            raise TypeError(
-                f"{self}.verify wants a context of type bytes, got {type(context)}"
-            )
+        args = (*_sized("message", message), *_sized("context", context))
         sig_param = self._ffi["Signature"]()
         if len(sig) != len(sig_param.data):
             return False  # FIPS 204 section 3.6.2: a signature of any other length is invalid
@@ -286,12 +304,7 @@ class PublicKey:
             sig_param.data[i] = sig[i]
         ret = Err(
             self._ffi["verify"](
-                ctypes.byref(self._pubkey),
-                ctypes.byref(sig_param),
-                message,
-                len(message),
-                context,
-                len(context),
+                ctypes.byref(self._pubkey), ctypes.byref(sig_param), *args
             )
         )
         if ret not in {Err.OK, Err.VERIFICATION_FAILURE}:
@@ -319,20 +332,13 @@ class PublicKey:
             raise TypeError(
                 f"{self}.hash_verify wants a signature of type bytes, got {type(sig)}"
             )
-        if not isinstance(digest, bytes):
-            raise TypeError(
-                f"{self}.hash_verify wants a digest of type bytes, got {type(digest)}"
-            )
-        if not isinstance(context, bytes):
-            raise TypeError(
-                f"{self}.hash_verify wants a context of type bytes, got {type(context)}"
-            )
         if isinstance(hash_oid, str):
             hash_oid = HASH_OIDS[hash_oid]
-        if not isinstance(hash_oid, bytes):
-            raise TypeError(
-                f"{self}.hash_verify wants a hash_oid of type bytes or str, got {type(hash_oid)}"
-            )
+        args = (
+            *_sized("digest", digest),
+            *_sized("context", context),
+            *_sized("hash_oid", hash_oid),
+        )
         sig_param = self._ffi["Signature"]()
         if len(sig) != len(sig_param.data):
             return False  # FIPS 204 section 3.6.2: a signature of any other length is invalid
@@ -340,14 +346,7 @@ class PublicKey:
             sig_param.data[i] = sig[i]
         ret = Err(
             self._ffi["hash_verify"](
-                ctypes.byref(self._pubkey),
-                ctypes.byref(sig_param),
-                digest,
-                len(digest),
-                context,
-                len(context),
-                hash_oid,
-                len(hash_oid),
+                ctypes.byref(self._pubkey), ctypes.byref(sig_param), *args
             )
         )
         if ret not in {Err.OK, Err.VERIFICATION_FAILURE}:
@@ -406,39 +405,13 @@ class PrivateKey:
         them where side-channel or fault attacks are a concern.
         For hedged signatures with your own source of randomness, pass a Seed or bytes object of size SEED_SIZE
         """
-        if not isinstance(message, bytes):
-            raise TypeError(
-                f"{self}.sign wants a message of type bytes, got {type(message)}"
-            )
-        if not isinstance(context, bytes):
-            raise TypeError(
-                f"{self}.sign wants a context of type bytes, got {type(context)}"
-            )
         sig = self._ffi["Signature"]()
-        seed: _Seed
-        det = Seed(b"\x00" * 32)
-        if hedged is False:
-            seed = det._seed
-        elif isinstance(hedged, Seed):
-            seed = hedged._seed
-        elif isinstance(hedged, bytes):
-            if len(hedged) != ML_DSA.SEED_SIZE:
-                raise ValueError(
-                    f"Expected a seed of length {ML_DSA.SEED_SIZE}, got {len(hedged)} bytes"
-                )
-            seed = _Seed()
-            for i in range(ML_DSA.SEED_SIZE):
-                seed.data[i] = hedged[i]
-        elif hedged is not True:
-            raise TypeError(f"hedged must be bool, Seed or bytes, got {type(hedged)}")
         ret = Err(
             self._ffi["sign"](
                 ctypes.byref(self._privkey),
-                message,
-                len(message),
-                context,
-                len(context),
-                None if hedged is True else ctypes.byref(seed),
+                *_sized("message", message),
+                *_sized("context", context),
+                _rnd(hedged),
                 ctypes.byref(sig),
             )
         )
@@ -459,60 +432,25 @@ class PrivateKey:
 
         `hash_oid` is a DER-encoded OID, or a name in `HASH_OIDS`. With an OID in `HASH_OIDS`, the
         digest must have the output length of the hash function (32 bytes for SHAKE-128, 64 for
-        SHAKE-256). Of any other OID the library checks only the DER tag and length, and it takes a
-        digest of 1 to 1024 bytes, so it also signs a message passed in place of its digest.
+        SHAKE-256). With any other OID, of which only the DER tag and length are checked, a digest
+        has 1 to 1024 bytes. The library cannot tell a digest from a message of that length.
 
-        To keep the strength of the parameter set (FIPS 204 section 5.4), use a digest of at least
-        32 bytes for ML-DSA-44, 48 for ML-DSA-65 and 64 for ML-DSA-87. For any other OID, the hash
-        function itself also needs 128, 192 or 256 bits of strength against collisions. The library
-        does not check the strength.
+        Nor does it check the strength of the digest. To keep that of the parameter set (FIPS 204
+        section 5.4), use at least 32 bytes for ML-DSA-44, 48 for ML-DSA-65 and 64 for ML-DSA-87,
+        from a hash function with 128, 192 or 256 bits of strength against collisions.
 
-        For normal hedged signatures, leave `hedged` set to `True` (the default).
-        For deterministic signatures, pass `hedged=False`. FIPS 204 (section 3.4) advises against
-        them where side-channel or fault attacks are a concern.
-        For hedged signatures with your own source of randomness, pass a Seed or bytes object of size SEED_SIZE
+        `hedged` is as in `sign`.
         """
-        if not isinstance(digest, bytes):
-            raise TypeError(
-                f"{self}.hash_sign wants a digest of type bytes, got {type(digest)}"
-            )
-        if not isinstance(context, bytes):
-            raise TypeError(
-                f"{self}.hash_sign wants a context of type bytes, got {type(context)}"
-            )
         if isinstance(hash_oid, str):
             hash_oid = HASH_OIDS[hash_oid]
-        if not isinstance(hash_oid, bytes):
-            raise TypeError(
-                f"{self}.hash_sign wants a hash_oid of type bytes or str, got {type(hash_oid)}"
-            )
         sig = self._ffi["Signature"]()
-        seed: _Seed
-        det = Seed(b"\x00" * 32)
-        if hedged is False:
-            seed = det._seed
-        elif isinstance(hedged, Seed):
-            seed = hedged._seed
-        elif isinstance(hedged, bytes):
-            if len(hedged) != ML_DSA.SEED_SIZE:
-                raise ValueError(
-                    f"Expected a seed of length {ML_DSA.SEED_SIZE}, got {len(hedged)} bytes"
-                )
-            seed = _Seed()
-            for i in range(ML_DSA.SEED_SIZE):
-                seed.data[i] = hedged[i]
-        elif hedged is not True:
-            raise TypeError(f"hedged must be bool, Seed or bytes, got {type(hedged)}")
         ret = Err(
             self._ffi["hash_sign"](
                 ctypes.byref(self._privkey),
-                digest,
-                len(digest),
-                context,
-                len(context),
-                hash_oid,
-                len(hash_oid),
-                None if hedged is True else ctypes.byref(seed),
+                *_sized("digest", digest),
+                *_sized("context", context),
+                *_sized("hash_oid", hash_oid),
+                _rnd(hedged),
                 ctypes.byref(sig),
             )
         )
@@ -576,7 +514,7 @@ class _ML_DSA:
             class _Signature(ctypes.Structure):
                 _fields_ = [("data", ctypes.c_uint8 * cls.params[level]["SIG_SIZE"])]
 
-            # A c_char_p argument points to the bytes of the caller, without a copy
+            # A c_char_p argument points to the bytes of the caller; see _sized()
             ffi: Dict[str, Any] = {}
 
             ffi["keygen_from_seed"] = cls.lib[f"ml_dsa_{level}_keygen_from_seed"]

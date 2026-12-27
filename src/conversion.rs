@@ -168,7 +168,7 @@ pub(crate) fn bit_pack(w: &R, a: i32, b: i32, bytes_out: &mut [u8]) {
     let mut bit_index = 0; // Number of bits accumulated in temp
 
     // For every coefficient in w... (which is known to be in suitably positive range)
-    for coeff in w.0 {
+    for &coeff in &w.0 {
         // if we have a negative `a` bound, subtract from b and shift into empty/upper part of temp
         if a > 0 {
             temp |= (b.wrapping_sub(coeff) as u32) << bit_index;

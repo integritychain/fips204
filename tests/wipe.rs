@@ -177,7 +177,8 @@ macro_rules! check {
                 let mut bad_bytes = sk_bytes;
                 bad_bytes[SK_LEN - 1] ^= 1;
                 let sig = sk.try_sign_with_seed(&seed, &msg, &[]).unwrap();
-                let hash_sig = sk.try_hash_sign_with_seed(&seed, &msg, &[], &SHA2_256).unwrap();
+                let rng = &mut Rng(&seed, true);
+                let hash_sig = sk.try_hash_sign_with_rng(rng, &msg, &[], &SHA2_256).unwrap();
                 Input { seed, msg, pk, sk, sk_bytes, bad_bytes, sig, hash_sig }
             })
             .collect();
@@ -218,8 +219,6 @@ macro_rules! check_set {
                 |r| assert!(r.is_err());
             "sign_with_seed", |i| i.sk.try_sign_with_seed(&i.seed, &i.msg, &[]),
                 |r| assert!(*r == Ok(i.sig));
-            "sign_with_rng", |i| i.sk.try_sign_with_rng(&mut Rng(&i.seed, true), &i.msg, &[]),
-                |r| assert!(*r == Ok(i.sig));
             "sign_with_rng, no bytes",
                 |i| i.sk.try_sign_with_rng(&mut Rng(&i.seed, false), &i.msg, &[]),
                 |r| assert!(r.is_err());
@@ -229,6 +228,9 @@ macro_rules! check_set {
                 |r| assert!(*r == Ok(i.sig));
             "hash_sign", |i| i.sk.try_hash_sign_with_seed(&i.seed, &i.msg, &[], &SHA2_256),
                 |r| assert!(*r == Ok(i.hash_sig));
+            "hash_sign_with_rng, no bytes",
+                |i| i.sk.try_hash_sign_with_rng(&mut Rng(&i.seed, false), &i.msg, &[], &SHA2_256),
+                |r| assert!(r.is_err());
             "verify", |i| i.pk.verify(&i.msg, &i.sig, &[]), |r| assert!(*r);
             "verify, other message", |i| i.pk.verify(&i.seed, &i.sig, &[]), |r| assert!(!*r);
             "multipart_verify", |i| i.pk.multipart_verify(&[&i.msg], &i.sig, &[]), |r| assert!(*r);

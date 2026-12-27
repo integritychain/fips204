@@ -7,43 +7,19 @@ use crate::{D, HALF_Q, Q};
 // Some arith routines leverage dilithium https://github.com/PQClean/PQClean/tree/master/crypto_sign
 
 
-/// # Algorithm 35: `Power2Round(r)` on page 40, but applied over all coefficients of K polys.
+/// # Algorithm 35: `Power2Round(r)` on page 40, but applied over all coefficients of a polynomial.
 /// Decomposes `r` into `(r1, r0)` such that `r ≡ r1·2^d + r0 mod q`.
 ///
 /// **Input**: `r ∈ Z_q`. <br>
 /// **Output**: Integers `(r1, r0)`.
-pub(crate) fn power2round<const K: usize>(r: &[R; K]) -> ([R; K], [R; K]) {
+pub(crate) fn power2round(r: &R) -> (R, R) {
+    debug_assert!(r.0.iter().all(|e| (0..Q).contains(e)), "power2round input");
+
     // 1: r+ ← r mod q
     // 2: r0 ← r+ mod±2^d
     // 3: return ((r+ − r0)/2^d, r0)
-
-    // Check input ranges
-    debug_assert!(
-        r.iter().flat_map(|row| row.0).all(|element| (0..Q).contains(&element)),
-        "power2round input"
-    );
-
-    let r_1: [R; K] = core::array::from_fn(|k| {
-        R(core::array::from_fn(|n| (r[k].0[n] + (1 << (D - 1)) - 1) >> D))
-    });
-
-    let r_0: [R; K] =
-        core::array::from_fn(|k| R(core::array::from_fn(|n| r[k].0[n] - (r_1[k].0[n] << D))));
-
-    // Check output reconstruction
-    debug_assert!(
-        {
-            let mut result = true;
-            for k in 0..K {
-                for n in 0..256 {
-                    result &= r[k].0[n] == ((r_1[k].0[n] << D) + r_0[k].0[n]);
-                }
-            }
-            result
-        },
-        "Alg 35: fails"
-    );
-
+    let r_1 = R(core::array::from_fn(|n| (r.0[n] + (1 << (D - 1)) - 1) >> D));
+    let r_0 = R(core::array::from_fn(|n| r.0[n] - (r_1.0[n] << D)));
     (r_1, r_0)
 }
 
@@ -279,9 +255,9 @@ mod tests {
     #[test]
     fn power2round_exhaustive() {
         for start in (0..Q).step_by(256) {
-            let r = [R(core::array::from_fn(|n| (start + i32::try_from(n).unwrap()).min(Q - 1)))];
+            let r = R(core::array::from_fn(|n| (start + i32::try_from(n).unwrap()).min(Q - 1)));
             let (r_1, r_0) = power2round(&r);
-            for ((&x, &x1), &x0) in r[0].0.iter().zip(&r_1[0].0).zip(&r_0[0].0) {
+            for ((&x, &x1), &x0) in r.0.iter().zip(&r_1.0).zip(&r_0.0) {
                 let e0 = mod_pm(x, 1 << D);
                 assert_eq!((x1, x0), ((x - e0) / (1 << D), e0), "Power2Round({x})");
             }

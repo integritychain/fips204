@@ -97,17 +97,17 @@ pub(crate) fn ntt_into<const KL: usize>(w: &[R; KL], w_hat: &mut [T; KL]) {
 /// Computes the inverse of the Number-Theoretic Transform, times 2^32. An inner loop over
 /// `w/w_hat` has been refactored into this function, so it processes an array of elements.
 ///
-/// The factor 2^32 cancels the 2^−32 that `mont_reduce()` puts into each product in `T_q`. To
-/// invert a transform that has not been multiplied, a caller applies `mont_reduce()` to it first.
+/// The factor 2^32 cancels the 2^−32 that `mont_reduce()` puts into each product in `T_q`. For a
+/// transform that has not been multiplied there is `undo_ntt()`.
 ///
 /// **Input**: `w_hat` = `(w_hat[0], . . . , w_hat[255]) ∈ T_q` <br>
 /// **Output**: polynomial `2^32·w(X) = 2^32·∑_{j=0}^{255} w_j X^j ∈ R_q`, coefficients in `[0, q)`
 ///
 /// The input need not be reduced: callers pass sums of up to `L + 1` Montgomery products, about
-/// `4·q` in magnitude for ML-DSA-87. Each coefficient is first brought into `(−q, q)`, because
-/// the sum leg of the butterfly (step 13) is never reduced and can double in each of the 8
-/// layers. From `(−q, q)`, no addition or subtraction exceeds `256·(q−1) = 2_145_386_496`, which
-/// fits in an `i32`.
+/// `4·q` in magnitude for ML-DSA-87, or an output of `ntt()`, up to about `5·q`. Each coefficient
+/// is first brought into `(−q, q)`, because the sum leg of the butterfly (step 13) is never reduced
+/// and can double in each of the 8 layers. From `(−q, q)`, no addition or subtraction exceeds
+/// `256·(q−1) = 2_145_386_496`, which fits in an `i32`.
 pub(crate) fn inv_ntt<const KL: usize>(w_hat: &[T; KL]) -> [R; KL] {
     let mut w_out = [R0; KL];
     inv_ntt_into(w_hat, &mut w_out);
@@ -202,12 +202,24 @@ pub(crate) fn inv_ntt_into<const KL: usize>(w_hat: &[T; KL], w_out: &mut [R; KL]
 }
 
 
+/// The polynomials that `ntt()` made `w_hat` from, with coefficients in `[0, q)`. No product has
+/// put a 2^−32 into `w_hat`, so the factor 2^32 of `inv_ntt()` is taken out by `mont_reduce()`.
+pub(crate) fn undo_ntt<const KL: usize>(w_hat: &[T; KL], w_out: &mut [R; KL]) {
+    inv_ntt_into(w_hat, w_out);
+    for w_poly in w_out {
+        for e in &mut w_poly.0 {
+            *e = full_reduce32(mont_reduce(i64::from(*e)));
+        }
+    }
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ZETA;
 
-    // The largest magnitude these tests pass to `inv_ntt()`: about twice what any caller can, and
+    // The largest magnitude these tests pass to `inv_ntt()`: well above what any caller can, and
     // the range over which helpers.rs checks `partial_reduce32()` exhaustively
     const TOP: i32 = 8 * (Q - 1);
 
