@@ -162,10 +162,6 @@ theorem check_pre_hash_spec (digest oid : Slice Std.U8) : check_pre_hash digest 
 The three modules of the crate come from one macro, so their methods differ in numbers only. Here are the bodies of the two methods that the macro writes
 out, with the numbers as parameters. `Correct.lean` shows that the methods of each module are these. -/
 
-theorem ok_false (b : Bool) : (ok false : Result Bool) = ok b ↔ b = false := by simp [eq_comm]
-theorem returns_false (b : Bool) : (pure false : Run Bool).Returns b ↔ b = false :=
-  ⟨fun ⟨_, h⟩ => (Run.pure_some.mp h).symm, fun h => ⟨0, by rw [h]; rfl⟩⟩
-
 /-- the body of `multipart_verify`: what is hashed before the message is tr, the domain byte, the length of ctx, and ctx -/
 noncomputable def multipart {K L SIG : Std.Usize} (LD W1 : Std.Usize) (β γ1 γ2 ω τ : Std.I32) (key : types.PublicKey K L)
     (message : Slice (Slice Std.U8)) (sig : Std.Array Std.U8 SIG) (ctx : Slice Std.U8) : Result Bool :=
@@ -194,36 +190,35 @@ variable {p : Params} (hp : p.Approved) {K L LD W1 SIG : Std.Usize} {β γ1 γ2 
 include hp U hS hkey
 
 /-- hash, then verify: M' is what follows tr in the hash input -/
-theorem from_mu (head tail : Slice (Slice Std.U8)) {M' : List ℕ} (h : join head ++ join tail = bytes key.tr.val ++ M')
-    (b : Bool) : (do let μ ← ml_dsa.mu head tail; ml_dsa.verify_internal LD W1 β γ1 γ2 ω τ key μ sig) = ok b ↔
-      (Verify_internal p H G pk M' (bytes sig.val)).Returns b := by
+theorem from_mu (head tail : Slice (Slice Std.U8)) {M' : List ℕ} (h : join head ++ join tail = bytes key.tr.val ++ M') :
+    Sim (· = ·) (do let μ ← ml_dsa.mu head tail; ml_dsa.verify_internal LD W1 β γ1 γ2 ω τ key μ sig) (Verify_internal p H G pk M' (bytes sig.val)) := by
   obtain ⟨μ, e, hμ⟩ := ex_ok (mu_spec hS head tail)
   rw [h, hkey.tr] at hμ
   rw [e, bind_ok]
-  exact (verify_internal_sim hp U hS hkey sig hμ).iff b
+  exact verify_internal_sim hp U hS hkey sig hμ
 
-theorem multipart_verify_spec (message : Slice (Slice Std.U8)) (ctx : Slice Std.U8) (b : Bool) :
-    multipart LD W1 β γ1 γ2 ω τ key message sig ctx = ok b ↔ (MLDSA_Verify p H G pk (join message) (bytes sig.val) (bytes ctx.val)).Returns b := by
+theorem multipart_verify_sim (message : Slice (Slice Std.U8)) (ctx : Slice Std.U8) :
+    Sim (· = ·) (multipart LD W1 β γ1 γ2 ω τ key message sig ctx) (MLDSA_Verify p H G pk (join message) (bytes sig.val) (bytes ctx.val)) := by
   have hl : (Slice.len ctx).val = ctx.val.length := by simp
   unfold multipart MLDSA_Verify
   simp only [bytes_length]
   by_cases h : ctx.val.length > 255
-  · rw [ite_eq_left (by show _ < _; rw [UScalar.lt_equiv, hl]; exact h), ite_eq_left h, ok_false, returns_false]
+  · rw [ite_eq_left (by show _ < _; rw [UScalar.lt_equiv, hl]; exact h), ite_eq_left h]; exact .ret rfl
   rw [ite_eq_right (by show ¬ _ < _; rw [UScalar.lt_equiv, hl]; exact h), ite_eq_right h]
   obtain ⟨len, e, hlen⟩ := low_byte_usize (Slice.len ctx) (by omega)
   rw [hlen, bind_ok]
-  exact from_mu hp U hS hkey sig _ _ (by rw [hl] at e; simp [join, Array.to_slice, bytes, e]) b
+  exact from_mu hp U hS hkey sig _ _ (by rw [hl] at e; simp [join, Array.to_slice, bytes, e])
 
-theorem hash_verify_spec (digest ctx oid : Slice Std.U8) :
-    (PreHashOk (bytes oid.val) (bytes digest.val) → ∀ b, hashed LD W1 β γ1 γ2 ω τ key digest sig ctx oid = ok b ↔
-      (HashMLDSA_Verify p H G pk (bytes oid.val) (bytes digest.val) (bytes sig.val) (bytes ctx.val)).Returns b) ∧
+theorem hash_verify_sim (digest ctx oid : Slice Std.U8) :
+    (PreHashOk (bytes oid.val) (bytes digest.val) → Sim (· = ·) (hashed LD W1 β γ1 γ2 ω τ key digest sig ctx oid)
+      (HashMLDSA_Verify p H G pk (bytes oid.val) (bytes digest.val) (bytes sig.val) (bytes ctx.val))) ∧
     (¬ PreHashOk (bytes oid.val) (bytes digest.val) → hashed LD W1 β γ1 γ2 ω τ key digest sig ctx oid = ok false) := by
   have hl : (Slice.len ctx).val = ctx.val.length := by simp
   unfold hashed HashMLDSA_Verify
   simp only [bytes_length]
   by_cases h : ctx.val.length > 255
   · rw [ite_eq_left (by show _ < _; rw [UScalar.lt_equiv, hl]; exact h), ite_eq_left h]
-    exact ⟨fun _ b => by rw [ok_false, returns_false], fun _ => by simp⟩
+    exact ⟨fun _ => .ret rfl, fun _ => rfl⟩
   rw [ite_eq_right (by show ¬ _ < _; rw [UScalar.lt_equiv, hl]; exact h), ite_eq_right h]
   obtain ⟨r, e0, hr⟩ := ex_ok (check_pre_hash_spec digest oid)
   rw [e0, bind_ok]
@@ -233,10 +228,10 @@ theorem hash_verify_spec (digest ctx oid : Slice Std.U8) :
     exact ⟨fun h => absurd h hr, fun _ => by simp⟩
   | Ok u =>
     simp only [core.result.Result.is_err, bind_ok, Bool.false_eq_true, ite_false] at hr ⊢
-    refine ⟨fun _ b => ?_, fun h => absurd hr h⟩
+    refine ⟨fun _ => ?_, fun h => absurd hr h⟩
     obtain ⟨len, e, hlen⟩ := low_byte_usize (Slice.len ctx) (by omega)
     rw [hlen, bind_ok]
-    exact from_mu hp U hS hkey sig _ _ (by rw [hl] at e; simp [join, Array.to_slice, bytes, e, Std.Array.empty]) b
+    exact from_mu hp U hS hkey sig _ _ (by rw [hl] at e; simp [join, Array.to_slice, bytes, e, Std.Array.empty])
 end
 
 /-- **All methods of `Verifier`, for a key object that holds what belongs to `pk`** -/
@@ -244,12 +239,16 @@ theorem verifies_of_key (hS : IsShake H G) {p : Params} (hp : p.Approved) {K L L
     {V : traits.Verifier (types.PublicKey K L) (Std.Array Std.U8 SIG)} (hv : V.verify = traits.Verifier.verify.default V)
     (hm : ∀ key message sig ctx, V.multipart_verify key message sig ctx = multipart LD W1 β γ1 γ2 ω τ key message sig ctx)
     (hh : ∀ key digest sig ctx oid, V.hash_verify key digest sig ctx oid = hashed LD W1 β γ1 γ2 ω τ key digest sig ctx oid)
-    {pk : List ℕ} {key : types.PublicKey K L} (hkey : IsKey p H pk key) : Verifies p H G pk V key where
-  verify m sig ctx b := by
+    {pk : List ℕ} {key : types.PublicKey K L} (hkey : IsKey p H pk key) : Verifies p H G pk V key := by
+  have parts m sig ctx := hm key m sig ctx ▸ multipart_verify_sim hp U hS hkey sig m ctx
+  have one m sig ctx : Sim (· = ·) (V.verify key m sig ctx) (MLDSA_Verify p H G pk (bytes m.val) (bytes sig.val) (bytes ctx.val)) := by
     rw [hv]; unfold traits.Verifier.verify.default
     simp only [lift, bind_ok]
-    rw [hm, ← join_one]; exact multipart_verify_spec hp U hS hkey sig _ ctx b
-  multipart_verify m sig ctx b := by rw [hm]; exact multipart_verify_spec hp U hS hkey sig m ctx b
-  hash_verify d sig ctx oid := by rw [hh]; exact (hash_verify_spec hp U hS hkey sig d ctx oid).1
-  hash_reject d sig ctx oid := by rw [hh]; exact (hash_verify_spec hp U hS hkey sig d ctx oid).2
+    rw [← join_one]; exact parts _ sig ctx
+  have hash d sig ctx oid := hh key d sig ctx oid ▸ hash_verify_sim hp U hS hkey sig d ctx oid
+  refine ⟨fun m sig ctx => (one m sig ctx).iff, fun m sig ctx => (parts m sig ctx).iff, fun d sig ctx oid h => ((hash d sig ctx oid).1 h).iff,
+    fun d sig ctx oid => (hash d sig ctx oid).2, fun m ms d sig ctx oid e => ⟨(one m sig ctx).safe e, (parts ms sig ctx).safe e, ?_⟩⟩
+  by_cases h : PreHashOk (bytes oid.val) (bytes d.val)
+  · exact ((hash d sig ctx oid).1 h).safe e
+  · rw [(hash d sig ctx oid).2 h]; simp
 end fips204

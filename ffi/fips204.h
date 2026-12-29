@@ -7,7 +7,8 @@
   Memory allocation and tracking are entirely the job of the caller.
   The library uses the caller's stack and no heap. In an optimized build
   a call needs at most 128, 192 and 256 KiB of stack for ML-DSA-44, 65
-  and 87. A thread needs more than that, for its own data; see
+  and 87, tested with Rust 1.85 and the latest stable version. A thread
+  needs more than that, for its own data; see
   pthread_attr_setstacksize().
 
   An output must not overlap any other buffer passed to the same call;

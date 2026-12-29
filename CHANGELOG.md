@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## 0.6.0 (unreleased)
 
-Breaking and hardening release. Keys, signatures and verification results are unchanged for every input that is still accepted.
+Breaking and hardening release. Keys, signatures and verification results are unchanged for every input that is still accepted. What this section says about compiled code (secrets left in memory, branches, stack use) rests on tests with two versions of Rust: 1.85, the oldest that is supported, and 1.101, the latest stable one.
 
 ### Migration from 0.5.x
 - `SerDes::try_from_bytes` takes the key bytes by reference, `PrivateKey::try_from_bytes(&bytes)`, so the call does not copy them. A slice converts with `<&[u8; SK_LEN]>::try_from(slice)`. Thanks to @geraldhmt.
@@ -28,7 +28,7 @@ Breaking and hardening release. Keys, signatures and verification results are un
 - In a browser and in Node, `try_keygen`, `try_sign`, `try_multipart_sign` and `try_hash_sign` also overwrite the random bytes in the JavaScript buffer that `getrandom` keeps.
 - Python: a `Seed` or `PrivateKey` overwrites its memory with zeros when nothing refers to it any more, and signing and verifying no longer copy the message, context, digest and OID. The `bytes` that you pass in or get back cannot be overwritten.
 - A call needs at most 128, 192 and 256 KiB of stack for ML-DSA-44, 65 and 87 in an optimized build. Before, key generation took up to 167, 246 and 358 KiB.
-- Two branches on secret values are gone from compiled code: on a hint bit in signing, on big-endian 64-bit PowerPC at opt-level 1, and on whether the lower half of a secret product is zero, on Xtensa processors (ESP32, ESP32-S2, ESP32-S3).
+- Two branches on secret values are gone from compiled code: on a hint bit in signing, on big-endian 64-bit PowerPC at opt-level 1, and on whether the lower half of a secret product is zero, on Xtensa processors (ESP32, ESP32-S2, ESP32-S3; tested only with 1.101, because 1.85 cannot compile for them).
 - Signing tests z before it computes the norm of r0, so that the time of an attempt that is rejected because of z does not depend on r0.
 - Signing gives up after 821 attempts instead of 814, as in NIST's list of potential corrections to FIPS 204 Appendix C (31 July 2026). A valid key needs that many attempts only with negligible probability.
 - C library: a message, context, digest or OID length above `PTRDIFF_MAX`, such as `(size_t)-1`, returns `ML_DSA_NULL_PTR_ERROR`. Before, it could crash the program. On 32-bit targets this refuses a message of 2 GiB or more.

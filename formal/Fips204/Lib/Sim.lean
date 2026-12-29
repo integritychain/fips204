@@ -5,7 +5,7 @@ public import Fips204.Math.Run
 # Code and algorithm compute the same thing
 
 `Sim Q m g`: the code `m` and the algorithm `g`, either of which may never end, agree. If the algorithm returns, so does
-the code, without panic; if the code returns, so does the algorithm; and `Q` relates the two results.
+the code; if the code returns, so does the algorithm; `Q` relates the two results; and the code never panics.
 -/
 @[expose] public section
 open Aeneas Aeneas.Std Result ControlFlow
@@ -14,7 +14,7 @@ open Spec
 
 structure Sim {α γ : Type} (Q : α → γ → Prop) (m : Result α) (g : Run γ) : Prop where
   total : ∀ {n c}, g n = some c → m ⦃ r => Q r c ⦄
-  part : rets m fun r => ∃ c, g.Returns c ∧ Q r c
+  part : WP.dspec m fun r => ∃ c, g.Returns c ∧ Q r c
 
 namespace Sim
 variable {α β γ δ σ τ : Type} {Q : α → γ → Prop}
@@ -22,32 +22,36 @@ variable {α β γ δ σ τ : Type} {Q : α → γ → Prop}
 /-- both return -/
 theorem ret {r : α} {c : γ} (h : Q r c) : Sim Q (ok r) (pure c) where
   total e := by obtain rfl := Run.pure_some.mp e; exact (WP.spec_ok _).mpr h
-  part := (rets_ok _).mpr ⟨c, ⟨0, rfl⟩, h⟩
+  part := (WP.dspec_ok _).mpr ⟨c, ⟨0, rfl⟩, h⟩
 
 /-- with equal results, one returns b exactly when the other does -/
 theorem iff {m : Result α} {g : Run α} (h : Sim (· = ·) m g) (b : α) : m = ok b ↔ g.Returns b := by
   constructor
-  · intro e; obtain ⟨_, h', rfl⟩ := rets_of h.part e; exact h'
+  · intro e; obtain ⟨_, h', rfl⟩ := dspec_of h.part e; exact h'
   · rintro ⟨n, e⟩; obtain ⟨_, e', rfl⟩ := ex_ok (h.total e); exact e'
+
+/-- the code does not panic -/
+theorem safe {m : Result α} {g : Run γ} (h : Sim Q m g) (e : Error) : m ≠ fail e := by
+  rintro rfl; exact (WP.dspec_fail e).mp h.part
 
 /-- code that always returns, against a value -/
 theorem det {m : Result α} {c : γ} (h : m ⦃ r => Q r c ⦄) : Sim Q m (pure c) where
   total e := by obtain rfl := Run.pure_some.mp e; exact h
-  part := rets_mono (rets_of_spec h) fun _ h => ⟨c, ⟨0, rfl⟩, h⟩
+  part := WP.dspec_mono (WP.spec_dspec _ _ _ h) fun _ h => ⟨c, ⟨0, rfl⟩, h⟩
 /-- keep the fact that the algorithm returned the value -/
 theorem keep {m : Result α} {g : Run γ} (h : Sim Q m g) : Sim (fun r c => Q r c ∧ g.Returns c) m g where
   total e := WP.spec_mono (h.total e) fun _ h' => ⟨h', _, e⟩
-  part := rets_mono h.part fun _ ⟨c, h1, h2⟩ => ⟨c, h1, h2, h1⟩
+  part := WP.dspec_mono h.part fun _ ⟨c, h1, h2⟩ => ⟨c, h1, h2, h1⟩
 /-- a weaker relation -/
 theorem weaken {m : Result α} {g : Run γ} {Q' : α → γ → Prop} (h : Sim Q m g) (hQ : ∀ r c, Q r c → Q' r c) : Sim Q' m g where
   total e := WP.spec_mono (h.total e) fun _ h' => hQ _ _ h'
-  part := rets_mono h.part fun _ ⟨c, h1, h2⟩ => ⟨c, h1, hQ _ _ h2⟩
+  part := WP.dspec_mono h.part fun _ ⟨c, h1, h2⟩ => ⟨c, h1, hQ _ _ h2⟩
 
 /-- a step of the code that the algorithm does not have -/
 theorem step {m : Result β} {k : β → Result α} {g : Run γ} {p : β → Prop} (h : m ⦃ r => p r ⦄)
     (hk : ∀ r, p r → Sim Q (k r) g) : Sim Q (Std.bind m k) g where
   total e := WP.spec_bind h fun r hr => (hk r hr).total e
-  part := rets_bind (rets_of_spec h) fun r hr => (hk r hr).part
+  part := WP.dspec_bind (WP.spec_dspec _ _ _ h) fun r hr => (hk r hr).part
 
 /-- one step of each -/
 theorem bind {m : Result α} {k : α → Result β} {g : Run γ} {g' : γ → Run δ} {Q' : β → δ → Prop} (hg : g.Mono)
@@ -57,9 +61,9 @@ theorem bind {m : Result α} {k : α → Result β} {g : Run γ} {g' : γ → Ru
     obtain ⟨c, e1, e2⟩ := Run.bind_some.mp e
     exact WP.spec_bind (h.total e1) fun r hr => (hk r c hr).total e2
   part := by
-    refine rets_bind h.part ?_
+    refine WP.dspec_bind h.part ?_
     rintro r ⟨c, ⟨n1, e1⟩, hr⟩
-    refine rets_mono (hk r c hr).part ?_
+    refine WP.dspec_mono (hk r c hr).part ?_
     rintro b ⟨d, ⟨n2, e2⟩, hb⟩
     exact ⟨d, ⟨max n1 n2, Run.bind_some.mpr ⟨c, hg (le_max_left _ _) e1, hg' c (le_max_right _ _) e2⟩⟩, hb⟩
 
@@ -67,7 +71,7 @@ theorem bind {m : Result α} {k : α → Result β} {g : Run γ} {g' : γ → Ru
 theorem after {m : Result α} {k : α → Result β} {g : Run γ} {Q' : β → γ → Prop} (h : Sim Q m g)
     (hk : ∀ r c, Q r c → k r ⦃ r' => Q' r' c ⦄) : Sim Q' (Std.bind m k) g where
   total e := WP.spec_bind (h.total e) fun r hr => hk r _ hr
-  part := rets_bind h.part fun r ⟨c, hc, hr⟩ => rets_mono (rets_of_spec (hk r c hr)) fun _ h' => ⟨c, hc, h'⟩
+  part := WP.dspec_bind h.part fun r ⟨c, hc, hr⟩ => WP.dspec_mono (WP.spec_dspec _ _ _ (hk r c hr)) fun _ h' => ⟨c, hc, h'⟩
 
 /-- the algorithm's result put in another form -/
 theorem map {m : Result α} {g : Run γ} {Q' : α → δ → Prop} (f : γ → δ) (h : Sim Q m g) (hf : ∀ r c, Q r c → Q' r (f c)) :
@@ -76,7 +80,7 @@ theorem map {m : Result α} {g : Run γ} {Q' : α → δ → Prop} (f : γ → �
     obtain ⟨c, e1, e2⟩ := Run.bind_some.mp e
     obtain rfl := Run.pure_some.mp e2
     exact WP.spec_mono (h.total e1) fun r hr => hf r c hr
-  part := rets_mono h.part fun r ⟨c, ⟨n, e⟩, hr⟩ => ⟨f c, ⟨n, Run.bind_some.mpr ⟨c, e, rfl⟩⟩, hf r c hr⟩
+  part := WP.dspec_mono h.part fun r ⟨c, ⟨n, e⟩, hr⟩ => ⟨f c, ⟨n, Run.bind_some.mpr ⟨c, e, rfl⟩⟩, hf r c hr⟩
 
 /-- both go on, in related states, or both end, with related results -/
 def Round (R : α → σ → Prop) (Q : β → γ → Prop) : ControlFlow α β → σ ⊕ γ → Prop
@@ -107,10 +111,10 @@ theorem loop {body : α → Result (ControlFlow α β)} {step : σ → Run (σ �
           · obtain rfl := Option.some_inj.mp e; exact (WP.spec_ok _).mpr hr
     exact H n x s h0 e
   part := by
-    refine loop_rets body (fun x => ∃ s', R x s' ∧ ∀ c, (Run.loop step s').Returns c → (Run.loop step s).Returns c) _ ?_
+    refine loop_dspec body (fun x => ∃ s', R x s' ∧ ∀ c, (Run.loop step s').Returns c → (Run.loop step s).Returns c) _ ?_
       x ⟨s, h0, fun _ e => e⟩
     rintro x ⟨s', hx, hs⟩
-    refine rets_mono (h x s' hx).part ?_
+    refine WP.dspec_mono (h x s' hx).part ?_
     rintro r ⟨t, ⟨n1, e1⟩, hr⟩
     cases r <;> cases t <;> simp only [Round] at hr
     · refine ⟨_, hr, fun c ⟨n2, e2⟩ => hs c ⟨max n1 n2 + 1, ?_⟩⟩
@@ -156,16 +160,16 @@ theorem passes {ι β : Type} {Q : α → List γ → Prop} {N : Std.Usize} (at_
       rw [List.take_of_length_le (by omega)] at h
       apply WP.spec_mono (he v l hl h)
       rintro _ ⟨y, rfl, h'⟩; exact h'
-  · refine loop_rets body (fun p => ∃ (i : Std.Usize) (l : List γ), p.1 = at_ i ∧ i.val ≤ N.val ∧ l.length = i.val ∧
+  · refine loop_dspec body (fun p => ∃ (i : Std.Usize) (l : List γ), p.1 = at_ i ∧ i.val ≤ N.val ∧ l.length = i.val ∧
       ((List.range i.val).mapM g).Returns l ∧ I p.2 l) _ ?_ _ ⟨0#usize, [], rfl, Nat.zero_le _, rfl, ⟨0, rfl⟩, h0⟩
     rintro ⟨_, v⟩ ⟨i, l, rfl, hi, hl, e, h⟩
     rcases Nat.lt_or_eq_of_le hi with hi | hi
     · obtain ⟨j, hj⟩ := next i hi
-      refine rets_mono (hs i j v l hi hj hl h).part ?_
+      refine WP.dspec_mono (hs i j v l hi hj hl h).part ?_
       rintro _ ⟨c, e', v', rfl, h'⟩
       exact ⟨j, _, rfl, by omega, by simp; omega, by rw [hj]; exact Run.mapM_snoc hg e e', h'⟩
     · obtain rfl : i = N := UScalar.eq_of_val_eq hi
-      refine rets_mono (rets_of_spec (he v l hl h)) ?_
+      refine WP.dspec_mono (WP.spec_dspec _ _ _ (he v l hl h)) ?_
       rintro _ ⟨y, rfl, h'⟩; exact ⟨l, e, h'⟩
 
 /-- what holds of every entry of a list, after one more -/

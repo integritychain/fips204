@@ -8,6 +8,7 @@ public import Fips204.Rust.Funs
 the library models in `Models.lean` and `TypeModels.lean`.
 
 `f x = ok r` says that the call `f(x)` returns r: it does not panic, and it ends. If the Rust function returns a `Result` of its own, r is `.Ok v` or `.Err e`.
+`f x = fail e` says that it panics.
 `f x ⦃ r => P r ⦄` says that `f x` returns some r, and that P r holds. `f · y` is the function that takes x to `f x y`.
 -/
 @[expose] public section
@@ -110,6 +111,9 @@ structure Verifies (p : Params) (H G : List ℕ → ℕ → ℕ) (pk : List ℕ)
   /-- any other OID and digest are rejected -/
   hash_reject : ∀ digest sig ctx oid, ¬ PreHashOk (bytes oid.val) (bytes digest.val) →
     V.hash_verify key digest sig ctx oid = ok false
+  /-- the three never panic, not even where the algorithm does not end -/
+  no_panic : ∀ message parts digest sig ctx oid e, V.verify key message sig ctx ≠ fail e ∧
+    V.multipart_verify key parts sig ctx ≠ fail e ∧ V.hash_verify key digest sig ctx oid ≠ fail e
 
 /-! ## Proved: signing -/
 
@@ -117,8 +121,10 @@ structure Verifies (p : Params) (H G : List ℕ → ℕ → ℕ) (pk : List ℕ)
 structure SignsAs {SIG : Std.Usize} (call : Result (core.result.Result (Std.Array Std.U8 SIG) Str)) (alg : Run (Option (List ℕ))) : Prop where
   signature : ∀ σ', alg.Returns (some σ') → ∃ σ, call = ok (.Ok σ) ∧ bytes σ.val = σ'
   error : alg.Returns none → ∃ m, call = ok (.Err m)
-  /-- the call returns only in these two cases -/
+  /-- the call returns only in these two cases, … -/
   returns : ∀ r, call = ok r → ∃ o, alg.Returns o
+  /-- … and never panics -/
+  no_panic : ∀ e, call ≠ fail e
 
 /-- the buffer that the crate hands to a random number generator -/
 noncomputable abbrev zeros32 : Std.Array Std.U8 32#usize := Std.Array.repeat 32#usize 0#u8
@@ -232,9 +238,10 @@ structure ModuleCorrect : Prop where
   /-- `keygen_from_seed` is Algorithm 6: where the algorithm returns a pair of keys, it returns the objects for them, … -/
   keygen_from_seed : ∀ (ξ : Std.Array Std.U8 32#usize) pk sk, (KeyGen_internal p H G (bytes ξ.val)).Returns (pk, sk) →
     ∃ a b, api.keygen.keygen_from_seed ξ = ok (a, b) ∧ IsPublicKey p H G api pk a ∧ IsPrivateKey p H G api sk pk b
-  /-- … and it returns only then -/
+  /-- … it returns only then, and never panics -/
   keygen_returns : ∀ (ξ : Std.Array Std.U8 32#usize) r, api.keygen.keygen_from_seed ξ = ok r →
     ∃ pk sk, (KeyGen_internal p H G (bytes ξ.val)).Returns (pk, sk)
+  keygen_no_panic : ∀ (ξ : Std.Array Std.U8 32#usize) e, api.keygen.keygen_from_seed ξ ≠ fail e
   /-- `try_keygen_with_rng` is Algorithm 1: it calls `keygen_from_seed` on the 32 bytes that the generator writes, and returns
       an error when the generator does -/
   keygen_with_rng : ∀ {R : Type} (I : rand_core.CryptoRngCore R),
@@ -252,9 +259,10 @@ structure ModuleCorrect : Prop where
   /-- … is an error when it does not, … -/
   load_private_error : ∀ b : Std.Array Std.U8 SK, (PrivateKeyOk p H G (bytes b.val)).Returns false →
     ∃ m, api.privkey.try_from_bytes b = ok (.Err m)
-  /-- … and loading returns only in these two cases -/
+  /-- … and loading returns only in these two cases, and never panics -/
   load_private_returns : ∀ (b : Std.Array Std.U8 SK) r, api.privkey.try_from_bytes b = ok r →
     ∃ a, (PrivateKeyOk p H G (bytes b.val)).Returns a
+  load_private_no_panic : ∀ (b : Std.Array Std.U8 SK) e, api.privkey.try_from_bytes b ≠ fail e
   /-- **a signature that `key` makes is accepted** by the object for the public key that belongs to it -/
   accepts : ∀ sk pk key pubkey, IsPrivateKey p H G api sk pk key → IsPublicKey p H G api pk pubkey → Accepts api key pubkey
   /-- the clone of a key is the same key -/

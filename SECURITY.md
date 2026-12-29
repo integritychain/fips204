@@ -8,7 +8,8 @@ Security updates are applied only to the most recent release.
 
 A secret that a call of this library leaves on the stack or in a register is a vulnerability. The
 README says which copies only the caller can wipe, and which registers safe Rust does not
-reach.
+reach. What a call leaves is tested with the oldest supported version of Rust and the latest
+stable one.
 
 Physical attacks, such as power or electromagnetic analysis and induced faults (also by
 Rowhammer), are out of scope: the code has no countermeasures against them. The README says

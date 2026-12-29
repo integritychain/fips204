@@ -31,7 +31,8 @@ writes there. Should that release of Aeneas be gone one day, build Aeneas from i
 All commands run in this folder:
 
 ```bash
-./check.sh                               # the whole question: does the proof hold for this code? 4 minutes; on two threads 11
+./check.sh                               # the whole question: does the proof hold for this code? 4 minutes; on two threads 12
+check/selftest.sh                        # the same, and then: does check.sh refuse what is wrong? 6 minutes
 translate/translate.sh                   # only translate the crate, to Fips204/Rust: 1 minute, 2 GB of memory. What cargo prints does not matter
 TREE=T translate/translate.sh /tmp/old   # translate src/ as it is in the git tree T, to /tmp/old, for:
 tools/changed.py /tmp/old                # which definitions are different now? With a part of a name after it: how do they differ?
@@ -39,7 +40,7 @@ ONLY=fips204::ntt::ntt_into translate/translate.sh   # does this function transl
 tools/statements.py Code/Ntt             # what a module proves, without the proofs
 . tools/env.sh                           # puts lake into PATH, for:
 lake build Fips204.Code.Ntt              # compile what is out of date, up to this module; without a name, everything (from scratch: half a minute to 2)
-lake env lean --run check/Theorem.lean   # after that: is everything public in the claim, and what does the proof rest on? 8 seconds
+lake env lean --run check/Theorem.lean Fips204.Correct   # after that: is everything public in the claim, and what does the proof rest on? 8 seconds
 lake lean x.lean                         # one file, for example a scratch file with "#print axioms fips204.…"
 ```
 
@@ -70,9 +71,10 @@ Take the tree T that `README.md` names: `src/` as it was proved.
 4. **Repair from the leaves up.** A proof breaks at the first statement that differs; read the new function next to the old one, not the error alone.
    For code that moved into a new function, give that function a theorem of its own and use it. Then remove what the new code no longer needs:
    `lake lean tools/unused.lean` (`take_all` and `written_eq` are always in its list). Statements in `Math/` do not change: they know nothing of the code.
-5. **Check:** `./check.sh`, before a release in a fresh clone. It is worth something because it can fail: change one digit in a vector or a comparison in
-   `src/`, or make a field in `Claim.lean` say something false, and see it noticed. A lemma that says too little does no harm, since the theorem above it
-   would not go through; only what `README.md` lists under "must be trusted" has to be read.
+5. **Check:** `./check.sh`. Before a release, in a fresh clone, and after an update of a tool: `check/selftest.sh`. It runs `check.sh`, and then shows
+   it a wrong digit in a vector, a proof with a `sorry`, a mistake in the code and more; each has to be refused. A new question in `check.sh` needs a
+   wrong answer there. A lemma that says too little does no harm, since the theorem above it would not go through; only what `README.md` lists under
+   "must be trusted" has to be read.
    Then bring `README.md` up to date, which needs no second run: the tree, which the last line of `check.sh` prints, and the claims. In the commit message:
    what changed in `Spec.lean`, `Claim.lean`, the models and `translate/`, since these have to be read again.
 
@@ -120,7 +122,8 @@ fits `Cargo.toml`, cargo takes the newest version without a word; `check.sh` tel
 **Library models** (`Fips204/Models.lean`, `TypeModels.lean`, by hand, trusted). For a library function that Aeneas does not know it leaves an axiom.
 Those that return `Result …` and are only mentioned (hash, random) stay axioms: they say nothing. For the others write a definition with the name and
 the arguments of the axiom; the line starts with `def` or `structure`. Write what the Rust documentation says, failure included, and nothing that is not used.
-Add the facts you rely on to `check/models.rs` (about Rust) and `check/Models.lean` (about the model). Never add an axiom that states a property.
+Add the facts you rely on to `check/models.rs` (about Rust) and `check/Models.lean` (about the model); `check.sh` refuses a model that is not named there.
+Never add an axiom that states a property.
 
 **Reading the output**
 
@@ -156,9 +159,9 @@ The words are explained at the top of the modules that define them; `tools/state
   In `Code/Ntt`: `Hat f r`, the array r holds the NTT of the polynomial f.
 - **`Lib/Loop`:** every loop goes through one rule, `iterate`, or its forms `for_range`, `for_slice`, `for_mut`, `for_enum`, …; you say what holds before pass k;
   `pass f` opens one pass. `consume` is for `fold`, `sum`, `find_map`; `build` for `from_fn`.
-- **`Lib/Sim`:** an algorithm that samples may never end, so it is a `Run`, a function of a round limit. `Sim Q m g`: if the code m or the algorithm g returns,
-  so does the other, and Q relates the results. One rule for each shape: `step`, `bind`, `loop`, `passes`, `fills`, `writes`, `det`, `after`. Every function
-  that hashes for a sampler, and everything above, is stated with it.
+- **`Lib/Sim`:** as far as the proof knows, an algorithm that samples may never end, so it is a `Run`, a function of a round limit. `Sim Q m g`: the code m
+  never fails; if m or the algorithm g returns, so does the other, and Q relates the results. One rule for each shape: `step`, `bind`, `loop`, `passes`,
+  `fills`, `writes`, `det`, `after`. Every function that hashes for a sampler, and everything above, is stated with it.
 
 **Steps:** array accesses are equations, `rw [at_ v i h, bind_ok]`. A call: `refine WP.spec_bind (thm …) fun x hx => ?_`. (`step as ⟨x, hx⟩` finds a theorem
 marked `@[step]` itself, but it also rewrites the goal.) `refine via e ?_` by an equation; `runs h with x hx` for several statements that one theorem is about;

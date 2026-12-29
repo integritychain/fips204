@@ -4,7 +4,7 @@ public import Fips204.Rust.Funs
 # Rules for loops and array construction
 
 All rules for loops that end follow from `iterate`: a counted `while` loop uses it as it is, a `for` loop through the rule for
-its iterator. The tactic `pass` opens one pass of a `for` loop. `loop_rets` (in `Partial.lean`) and `Sim.loop` are for loops
+its iterator. The tactic `pass` opens one pass of a `for` loop. `loop_dspec` (in `Partial.lean`) and `Sim.loop` are for loops
 that may never end.
 -/
 @[expose] public section

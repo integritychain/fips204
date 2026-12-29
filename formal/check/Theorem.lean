@@ -1,5 +1,6 @@
 /- Three questions about `fips204.correct`: does it say what `Claim.lean` says, does `Claim.lean` leave out anything that the crate offers, and
-what does the proof rest on? This program only reads the compiled files. No code of the project runs, so nothing there can change the answers. -/
+what does the proof rest on? The argument is the module that proves it. This program only reads the compiled files. No code of the project runs, so
+nothing there can change the answers. -/
 import Lean
 open Lean
 
@@ -12,9 +13,9 @@ def notShown : List Name := [`fips204.types.PrivateKey.Insts.ZeroizeZeroize.zero
 logic inconsistent. -/
 def harmless (type : Expr) : Bool := type.getForallBody.isSort || type.getForallBody.isAppOf `Aeneas.Std.Result
 
-unsafe def main : IO UInt32 := do
+unsafe def main (args : List String) : IO UInt32 := do
   initSearchPath (← findSysroot)
-  withImportModules #[{ module := `Fips204.Correct }] {} fun env => do
+  withImportModules #[{ module := args.head!.toName }] {} fun env => do
     let module (c : Name) : Name := (env.getModuleIdxFor? c).elim .anonymous (env.header.moduleNames[·]!)
     let uses (c : Name) : Array Name := ((env.find? c).map (·.type.getUsedConstants)).getD #[]
     let mut wrong := #[]

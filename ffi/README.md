@@ -15,7 +15,7 @@ The goals of this implementation are:
 security-related goals:
 
 - constant-time operations, at the source level (see the `fips204` README)
-- no secrets left behind: before a function returns, it overwrites the stack and the registers that it used (the `fips204` README names the registers that it cannot reach; your own keys, seeds and messages are yours to wipe, for example with `explicit_bzero()`)
+- no secrets left behind: before a function returns, it overwrites the stack and the registers that it used (the `fips204` README names the registers that it cannot reach and the versions of Rust that this was tested with; your own keys, seeds and messages are yours to wipe, for example with `explicit_bzero()`)
 
 non-goals are:
 
@@ -64,8 +64,9 @@ Compile C callers with something like `-I/path/to/ffi` (the directory that conta
 # Stack use
 
 The library uses the caller's stack and no heap. In an optimized build a call needs at most 128, 192
-and 256 KiB of stack for ML-DSA-44, 65 and 87. A thread can have less, for example 128 KiB by
-default on musl; `pthread_attr_setstacksize()` gives it more.
+and 256 KiB of stack for ML-DSA-44, 65 and 87, with Rust 1.85 and the latest stable version. A
+thread can have less, for example 128 KiB by default on musl; `pthread_attr_setstacksize()` gives it
+more.
 
 
 # Shared library names (Linux ELF SONAME)

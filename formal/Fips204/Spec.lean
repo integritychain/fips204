@@ -150,8 +150,8 @@ def invNTT (v : ℕ → Zq) (j : ℕ) : Zq := 8347681 * ∑ i ∈ range 256, v i
 
 /-! ## Loops that may not end
 
-The samplers read hash output until they have found enough usable values, and nothing guarantees that they do. So an
-algorithm that samples is written as a `Run`: its result when each loop may take at most `n` rounds, or `none`. -/
+The samplers read hash output until they have found enough usable values. Nothing is assumed about that output, so here they may
+never find enough. An algorithm that samples is written as a `Run`: its result when each loop may take at most `n` rounds, or `none`. -/
 
 abbrev Run := ReaderT ℕ Option
 

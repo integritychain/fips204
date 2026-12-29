@@ -1,0 +1,58 @@
+#!/bin/bash
+# selftest.sh: would check.sh notice? It runs check.sh, which has to pass, and then asks the same about things that are wrong. Each has to be refused, for the
+# right reason. For a release, and after an update of a tool. 6 minutes on 24 threads. What it writes here, git ignores; at the end all is as before.
+set -e; . "$(dirname "$0")/../check.sh"
+code=Fips204/Rust/Funs.lean; planted=Fips204/Rust/Planted; library=.lake/packages/plausible
+back() { cp "$w/Funs.lean" $code; rm -f $planted.lean .lake/build/*/lean/$planted.* .lake/build/ir/$planted.*; git -C $library checkout -q README.md; }
+cp $code "$w/"; trap 'back; rm -rf "$w"' EXIT
+
+refused() {   # WHAT WHY COMMAND…: the command has to fail, and to print WHY
+  local what=$1 why=$2 status; shift 2
+  set +e; (set -e; "$@") > "$w/said" 2>&1; status=$?; set -e   # not in an "if", where bash ignores the inner "set -e"
+  [ $status != 0 ] && grep -qF "$why" "$w/said" || { tail "$w/said"; echo "NOT REFUSED, or for another reason: $what"; exit 1; }
+  echo "   $what"
+}
+plant() { printf '%s\n' "$@" > $planted.lean; }
+mistake() {   # WHERE WHAT OLD NEW, in the translated code: it still compiles, but what is in WHERE fails
+  back; OLD=$3 NEW=$4 perl -0pi -e '$n = s/\Q$ENV{OLD}\E/$ENV{NEW}/g; END { $? = $n != 1 }' $code || { echo "not one place in $code: $3"; exit 1; }
+  refused "$2" "error: $1" build
+}
+
+echo; echo "Refused, as it should be:"
+echo >> $library/README.md
+refused "a library that was edited" "has local changes" build
+back
+plant 'theorem planted : 1 = 2 := sorry'
+refused 'a proof with a "sorry"' "declaration uses" build
+echo 'def planted : Nat := 0' > "$w/models"
+refused "a library model without a test" "check/Models.lean has no test for planted" named "$w/models"
+
+plant 'import Fips204.Claim' 'axiom planted : fips204.Claim' 'theorem fips204.correct : fips204.Claim := planted'; build
+refused "a theorem from a new axiom" "an axiom that says something: planted" theorem Fips204.Rust.Planted
+plant 'import Fips204.Claim' 'theorem fips204.correct : True := trivial'; build
+refused "a theorem that says something else" "fips204.correct does not say what Claim.lean says" theorem Fips204.Rust.Planted
+plant 'import Fips204.Rust.Funs' 'def fips204.Claim := True' 'theorem fips204.correct : fips204.Claim := trivial'; build
+refused "a claim that is not in Claim.lean" "fips204.correct does not say what Claim.lean says" theorem Fips204.Rust.Planted
+for item in ml_dsa_44.try_keygen traits.Signer.try_sign types.PublicKey.Insts.CoreCloneClone.clone; do
+  refused "a claim without $item" "Claim.lean says nothing about fips204.$item" theorem Fips204.Rust.Planted
+done
+
+plant 'import Lean' 'open Lean' 'set_option debug.skipKernelTC true in   -- so that only the second kernel can see it' \
+  'run_cmd Elab.Command.liftCoreM <| addDecl (.thmDecl { name := `planted, levelParams := [], type := mkConst ``False, value := mkConst ``True.intro })'; build
+refused "a wrong proof that Lean's kernel has not seen" "def_eq" kernel Fips204.Rust.Planted planted
+refused "a proof that was not exported" "not found in the exported environment" kernel Fips204.Rust.Planted another
+
+# one wrong digit in the result of the first vector of each kind
+awk '!seen[$1]++ {n = length($0); print substr($0, 1, n - 1) (substr($0, n) == "0" ? "1" : "0")}' "$w/vectors" > "$w/wrong"
+refused "a wrong digit in a vector" DIFFERENT vectors "$w/wrong"
+[ "$(grep -c DIFFERENT "$w/out")" = 7 ] || { cat "$w/out"; echo "not in every kind of vector"; exit 1; }
+sed -i 's/== 255/== 254/' "$w/crate/tests/models.rs"
+refused "a library model that Rust does not agree with" "test numbers ... FAILED" tests --test models
+
+mistake Fips204/Code "signing gives up after 820 rounds" "821#usize" "820#usize"
+mistake Fips204/Code "verifying accepts a z at its bound" "if i < i1
+    then ok right" "if i <= i1
+    then ok right"
+mistake Fips204/Code "loading checks s2 twice, and s1 never" "types.R)) i3 i4" "types.R)) i4 i4"
+mistake check/Models.lean "zeroize writes a 1" "DefaultInst := core.default.DefaultI32" "DefaultInst := { default := ok 1#i32 }"
+back; build; echo "check.sh can say no."

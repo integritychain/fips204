@@ -102,8 +102,9 @@ theorem module_correct (hS : IsShake H G) (hW : IsShakeWiped H) {p : Params} (hp
     obtain ⟨A, hA, e1, -, h2⟩ := generated_agree hp h
     exact ⟨a, b, (c.keygen_from_seed ξ).trans e, hpub g1, by rw [← e1]; exact hpriv g2 hA h2.2 (generated_ok hp h)⟩
   · intro ξ r e
-    obtain ⟨⟨pk, sk⟩, h, -⟩ := rets_of (key_gen_internal_sim hS hW hp U ξ).part ((c.keygen_from_seed ξ).symm.trans e)
+    obtain ⟨⟨pk, sk⟩, h, -⟩ := dspec_of (key_gen_internal_sim hS hW hp U ξ).part ((c.keygen_from_seed ξ).symm.trans e)
     exact ⟨pk, sk, h⟩
+  · intro ξ e; rw [c.keygen_from_seed]; exact (key_gen_internal_sim hS hW hp U ξ).safe e
   · intro R I
     obtain ⟨m, e⟩ := c.keygen_with_rng
     have := draw_draws I m fun ξ => (do let r ← ml_dsa.key_gen_internal false K L PK η ξ; ok (.Ok r))
@@ -135,8 +136,9 @@ theorem module_correct (hS : IsShake H G) (hW : IsShakeWiped H) {p : Params} (hp
     | Ok key => exact absurd hr.1 (by simp)
     | Err m => exact ⟨m, (c.load_private b).trans e1⟩
   · intro b r e
-    obtain ⟨a, h, -⟩ := rets_of (load b).part ((c.load_private b).symm.trans e)
+    obtain ⟨a, h, -⟩ := dspec_of (load b).part ((c.load_private b).symm.trans e)
     exact ⟨a, h⟩
+  · intro b e; rw [c.load_private]; exact (load b).safe e
   · intro sk pk key pubkey h h'
     refine ⟨fun message ctx σ e => ?_, fun message ctx σ e => ?_, fun digest ctx oid σ e => ?_⟩
     · obtain ⟨rnd, e⟩ := e.seed (h.signs.sign_with_rng · message ctx) (h.signs.sign_with_os message ctx)

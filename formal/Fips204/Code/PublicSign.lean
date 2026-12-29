@@ -18,7 +18,7 @@ variable {H G : List ℕ → ℕ → ℕ}
 
 theorem SignsAs.of_sim {SIG : Std.Usize} {call : Result (core.result.Result (Std.Array Std.U8 SIG) Str)} {alg : Run (Option (List ℕ))}
     (h : Sim Reply call alg) : SignsAs call alg := by
-  refine ⟨fun σ' ⟨n, e⟩ => ?_, fun ⟨n, e⟩ => ?_, fun r e => ?_⟩
+  refine ⟨fun σ' ⟨n, e⟩ => ?_, fun ⟨n, e⟩ => ?_, fun r e => ?_, h.safe⟩
   · obtain ⟨r, e, hr⟩ := ex_ok (h.total e)
     cases r with
     | Ok σ => exact ⟨σ, e, hr⟩
@@ -27,7 +27,7 @@ theorem SignsAs.of_sim {SIG : Std.Usize} {call : Result (core.result.Result (Std
     cases r with
     | Ok σ => exact hr.elim
     | Err m => exact ⟨m, e⟩
-  · obtain ⟨c, h, -⟩ := rets_of h.part e
+  · obtain ⟨c, h, -⟩ := dspec_of h.part e
     exact ⟨c, h⟩
 
 /-- a signature that the call returns is one of the algorithm -/

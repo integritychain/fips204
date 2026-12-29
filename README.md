@@ -66,8 +66,8 @@ The Rust [Documentation][docs-link] lives under each **Module** corresponding to
 
   This is a claim about the source code, checked by review and with [`dudect`][dudect-readme]. The
   compiler and the processor can still add timing that depends on a secret: the compiled code has
-  been checked for branches only on some targets and compilers (see the CHANGELOG for 0.5.2). The
-  claim does not cover:
+  been checked for branches only on some targets, and mainly with Rust 1.85 and the latest stable
+  version (see also the CHANGELOG for 0.5.2). The claim does not cover:
   * Processors that multiply in a time that depends on the operands. On Cortex-M3 (`thumbv7m`),
     ARM7TDMI, ARM920T, the `powerpc` cores 603e, 750 and 7400, and 32-bit RISC-V without the M
     extension, the operations on a private key are not constant-time.
@@ -88,10 +88,10 @@ The Rust [Documentation][docs-link] lives under each **Module** corresponding to
 * Secrets in memory: before a call that handles a private key, a seed, a message or a digest
   returns, it overwrites the stack and the registers that it used (FIPS 204 section 3.6.3). A
   `PrivateKey` overwrites itself when it is dropped, and so do the `Zeroizing` bytes that its
-  `to_bytes` returns. How much stack a call uses depends on the compiler, so the crate overwrites
-  more than any tested build used. For your own target, compiler and profile, run the test
-  `tests/wipe.rs`: it looks at what the calls leave on the stack and, on x86-64 and 64-bit Arm, in
-  the registers. What the crate does not reach:
+  `to_bytes` returns. This was tested with Rust 1.85 and the latest stable version. How much stack a
+  call uses depends on the compiler, so the crate overwrites more than any tested build used. For
+  your own target, compiler and profile, run the test `tests/wipe.rs`: it looks at what the calls
+  leave on the stack and, on x86-64 and 64-bit Arm, in the registers. What the crate does not reach:
   * Your own copies. A move is a copy too: `?`, `unwrap()` and destructuring can leave a private key
     where it was before. So keep the result of the call and borrow the key from it, as the example
     above does.
@@ -101,8 +101,8 @@ The Rust [Documentation][docs-link] lives under each **Module** corresponding to
     SVE. Safe Rust cannot overwrite them, and they can keep parts of the last values.
   * The copies that an operating system makes, as in swap space or a core dump.
 * Stack: in an optimized build a call needs at most 128, 192 and 256 KiB of stack for ML-DSA-44, 65
-  and 87, and in an unoptimized build up to twice as much. A thread can have less: on musl a C
-  thread has 128 KiB by default.
+  and 87, and in an unoptimized build up to twice as much, with Rust 1.85 and the latest stable
+  version. A thread can have less: on musl a C thread has 128 KiB by default.
 * `try_multipart_sign`, its `_with_rng` and `_with_seed` forms, and `multipart_verify` take a
   message as a list of parts (`&[&[u8]]`). The signature is the ordinary one of the joined message:
   where one part ends and the next begins is not signed.
@@ -128,6 +128,8 @@ The Rust [Documentation][docs-link] lives under each **Module** corresponding to
   [`ffi/README.md`][ffi-readme] and [`wasm/README.md`][wasm-readme].
 * Requires Rust **1.85** or higher (Debian stable, trixie). The minimum supported Rust version may
   change in the future, but only with a minor version bump (once the major version is above 0).
+  Testing concentrates on this version and the latest stable one, which is 1.101 for release 0.6.0.
+  Another version can compile the same source differently.
 * All on-by-default features of this library are covered by `SemVer`.
 
 ## License
