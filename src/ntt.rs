@@ -31,8 +31,9 @@ pub(crate) fn ntt_into<const KL: usize>(w: &[R; KL], w_hat: &mut [T; KL]) {
     // 1: for j from 0 to 255 do
     // 2: w_hat[j] ← w_j
     // 3: end for
-    for (out, w_poly) in w_hat.iter_mut().zip(w) {
-        out.0 = w_poly.0;
+    // Form required by formal verification: an index, not `zip()`
+    for (k, out) in w_hat.iter_mut().enumerate() {
+        out.0 = w[k].0;
     }
 
     // for each element of w_hat
@@ -128,9 +129,10 @@ pub(crate) fn inv_ntt_into<const KL: usize>(w_hat: &[T; KL], w_out: &mut [R; KL]
     // 1: for j from 0 to 255 do
     // 2: w_j ← w_hat[j]    ▷ reduced into (−q, q), which leaves it congruent modulo q
     // 3: end for
-    for (out, w_poly) in w_out.iter_mut().zip(w_hat) {
-        for (o, &e) in out.0.iter_mut().zip(&w_poly.0) {
-            *o = partial_reduce32(e);
+    // Form required by formal verification: an index, not `zip()`
+    for (k, out) in w_out.iter_mut().enumerate() {
+        for (n, o) in out.0.iter_mut().enumerate() {
+            *o = partial_reduce32(w_hat[k].0[n]);
         }
     }
 

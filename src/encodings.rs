@@ -204,8 +204,11 @@ pub(crate) fn sk_decode<'a, const K: usize, const L: usize, const SK_LEN: usize>
     // malformed input. Constant time over the secret s1 and s2: (η − x) | (x + η) is negative
     // exactly when x is outside [−η, η].
     let mut bad = 0i32;
-    for &x in s_1.iter().chain(s_2.iter()).flat_map(|p| p.0.iter()) {
-        bad |= (eta - x) | (x + eta);
+    // Form required by formal verification: two loops, not `flat_map()`
+    for p in s_1.iter().chain(s_2.iter()) {
+        for &x in &p.0 {
+            bad |= (eta - x) | (x + eta);
+        }
     }
     ensure!(bad >= 0, "Alg 25: s1 or s2 out of range");
 

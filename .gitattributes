@@ -1,0 +1,3 @@
+# GitHub: the repository's language is that of the crate, and the lock file is folded in diffs
+formal/** -linguist-detectable
+formal/translate/versions.lock linguist-generated

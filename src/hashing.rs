@@ -151,7 +151,8 @@ pub(crate) fn sample_in_ball<const CTEST: bool>(tau: i32, rho: &[u8]) -> R {
 ///
 /// **Input**: A seed `ρ ∈ B^{34}`.<br>
 /// **Output**: An element `a_hat ∈ T_q`, written in place.
-pub(crate) fn rej_ntt_poly<const CTEST: bool>(rhos: &[&[u8]], a_hat: &mut T) {
+// Form required by formal verification: `[&[u8]; 3]`, not `&[&[u8]]`
+pub(crate) fn rej_ntt_poly<const CTEST: bool>(rhos: [&[u8]; 3], a_hat: &mut T) {
     debug_assert_eq!(rhos.iter().map(|&i| i.len()).sum::<usize>(), 34, "Alg 30: bad rho size");
 
     // 1: j ← 0
@@ -159,7 +160,7 @@ pub(crate) fn rej_ntt_poly<const CTEST: bool>(rhos: &[&[u8]], a_hat: &mut T) {
 
     // 2: ctx ← G.Init()
     // 3: ctx ← G.Absorb(ctx, 𝜌)
-    let mut xof = g128_xof(rhos);
+    let mut xof = g128_xof(&rhos);
 
     // 4: while j < 256 do
     while j < 256 {
@@ -199,7 +200,8 @@ pub(crate) fn rej_ntt_poly<const CTEST: bool>(rhos: &[&[u8]], a_hat: &mut T) {
 ///
 /// `ρ` holds the secret ρ′, so this squeezes as `shake256_wiped()` does, wiping the block buffer
 /// and each squeezed block (FIPS 204 §3.6.3).
-pub(crate) fn rej_bounded_poly<const CTEST: bool>(eta: i32, rhos: &[&[u8]], a: &mut R) {
+// Form required by formal verification: `[&[u8]; 3]`, not `&[&[u8]]`
+pub(crate) fn rej_bounded_poly<const CTEST: bool>(eta: i32, rhos: [&[u8]; 3], a: &mut R) {
     debug_assert_eq!(rhos.iter().map(|&i| i.len()).sum::<usize>(), 66, "Alg 31: bad rho size");
 
     // 1: j ← 0
@@ -290,7 +292,7 @@ pub(crate) fn expand_a<const CTEST: bool, const K: usize, const L: usize>(
 
     for (r, row) in cap_a_hat.iter_mut().enumerate() {
         for (s, a_hat) in row.iter_mut().enumerate() {
-            rej_ntt_poly::<CTEST>(&[&rho[..], &[s as u8], &[r as u8]], a_hat);
+            rej_ntt_poly::<CTEST>([&rho[..], &[s as u8], &[r as u8]], a_hat);
         }
     }
 }
@@ -304,7 +306,7 @@ pub(crate) fn expand_a_mul<const CTEST: bool, const L: usize>(
 ) {
     let mut a_hat = [[T0]];
     for (s, u) in u_hat.iter().enumerate() {
-        rej_ntt_poly::<CTEST>(&[&rho[..], &[s as u8], &[r as u8]], &mut a_hat[0][0]);
+        rej_ntt_poly::<CTEST>([&rho[..], &[s as u8], &[r as u8]], &mut a_hat[0][0]);
         mat_vec_mul_into(&a_hat, core::array::from_ref(u), w_hat);
     }
 }
@@ -319,7 +321,7 @@ pub(crate) fn expand_a_mul<const CTEST: bool, const L: usize>(
 ///
 /// **Input**: `ρ ∈ B^{64}` <br>
 /// **Output**: Vectors `s1`, `s2` of polynomials in `R`.
-#[allow(clippy::cast_possible_truncation)] // r as u8
+#[allow(clippy::cast_possible_truncation, clippy::needless_range_loop)] // r as u8; clarity
 pub(crate) fn expand_s<const CTEST: bool, const K: usize, const L: usize>(
     eta: i32, rho: &[u8; 64], s1: &mut [R; L], s2: &mut [R; K],
 ) {
@@ -327,13 +329,16 @@ pub(crate) fn expand_s<const CTEST: bool, const K: usize, const L: usize>(
     // 1: for r from 0 to ℓ − 1 do
     // 2: s1[r] ← RejBoundedPoly(ρ || IntegerToBytes(r, 2))
     // 3: end for
+    // Form required by formal verification: an index, not `iter_mut()`
+    for r in 0..L {
+        rej_bounded_poly::<CTEST>(eta, [rho, &[r as u8], &[0]], &mut s1[r]);
+    }
+
     // 4: for r from 0 to k − 1 do
     // 5: s2[r] ← RejBoundedPoly(ρ || IntegerToBytes(r + ℓ, 2))
     // 6: end for
-    //
-    // One loop for both: `r` counts on from s1 into s2, so there it is the r + ℓ of step 5
-    for (r, s) in s1.iter_mut().chain(s2.iter_mut()).enumerate() {
-        rej_bounded_poly::<CTEST>(eta, &[rho, &[r as u8], &[0]], s);
+    for r in 0..K {
+        rej_bounded_poly::<CTEST>(eta, [rho, &[(r + L) as u8], &[0]], &mut s2[r]);
     }
 
     // 7: return (s_1 , s_2)

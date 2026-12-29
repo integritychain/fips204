@@ -278,16 +278,18 @@ pub(crate) fn sign_internal<
         //
         // 20: z ← y + ⟨⟨c_s_1⟩⟩    ▷ Signer’s response
         for l in 0..L {
-            for (z, y) in z[l].0.iter_mut().zip(&y[l].0) {
-                *z = partial_reduce32(y.wrapping_add(*z));
+            // Form required by formal verification: an index, not `zip()`
+            for (n, z) in z[l].0.iter_mut().enumerate() {
+                *z = partial_reduce32(y[l].0[n].wrapping_add(*z));
             }
         }
 
         // 21: r0 ← LowBits(w − ⟨⟨c_s_2⟩⟩)    ▷ w keeps the difference, for step 26
         for k in 0..K {
-            for (r0, w) in r0[k].0.iter_mut().zip(&mut w[k].0) {
-                *w = partial_reduce32(w.wrapping_sub(*r0));
-                *r0 = low_bits(gamma2, *w);
+            // Form required by formal verification: an index, not `zip()`
+            for (n, r0) in r0[k].0.iter_mut().enumerate() {
+                w[k].0[n] = partial_reduce32(w[k].0[n].wrapping_sub(*r0));
+                *r0 = low_bits(gamma2, w[k].0[n]);
             }
         }
 
@@ -335,7 +337,8 @@ pub(crate) fn sign_internal<
         // CTEST is used only for constant-time measurements via `dudect`
         if !CTEST
             && ((infinity_norm(&c_t_0) >= gamma2)
-                || (h.iter().map(|h_i| h_i.0.iter().sum::<i32>()).sum::<i32>() > omega))
+                // Form required by formal verification: `fold()`, not `map().sum()`
+                || (h.iter().fold(0, |n, h_i| n + h_i.0.iter().sum::<i32>()) > omega))
         {
             continue;
             // 29: end if
@@ -363,10 +366,11 @@ pub(crate) fn sign_internal<
 /// that vector away, so it is written in place; see `ntt_into()`. One polynomial after the other
 /// takes less stack than whole vectors.
 fn challenge_times<const N: usize>(c_hat: &T, s_hat: &[T; N], out: &mut [R; N]) {
-    for (s, out) in s_hat.iter().zip(out) {
+    // Form required by formal verification: an index, not `zip()`
+    for (k, out) in out.iter_mut().enumerate() {
         let mut product = [T0];
         for (n, e) in product[0].0.iter_mut().enumerate() {
-            *e = mont_reduce(i64::from(c_hat.0[n]) * i64::from(s.0[n]));
+            *e = mont_reduce(i64::from(c_hat.0[n]) * i64::from(s_hat[k].0[n]));
         }
         inv_ntt_into(&product, core::array::from_mut(out));
     }
@@ -431,10 +435,11 @@ pub(crate) fn verify_internal<
         let mut az_hat = [T0; 1];
         expand_a_mul::<false, L>(rho, k, &z_hat, &mut az_hat);
         // NTT(t_1 · 2^d) --> extracted from public key struct
-        let [wp_approx] = inv_ntt(&[T(core::array::from_fn(|n| {
+        // Form required by formal verification: `wp_approx[0]`, not `let [wp_approx]`
+        let wp_approx = inv_ntt(&[T(core::array::from_fn(|n| {
             az_hat[0].0[n] - mont_reduce(i64::from(c_hat.0[n]) * i64::from(t1_d2_hat[k].0[n]))
         }))]);
-        wp_1[k] = R(core::array::from_fn(|n| use_hint(gamma2, h[k].0[n], wp_approx.0[n])));
+        wp_1[k] = R(core::array::from_fn(|n| use_hint(gamma2, h[k].0[n], wp_approx[0].0[n])));
     }
 
     // There is effectively no step 11 due to formatting oddity in spec

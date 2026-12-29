@@ -1,6 +1,6 @@
 // This file implements functionality from FIPS 204 section 7.1 Conversion Between Data Types
 
-use crate::helpers::{bit_length, is_in_range};
+use crate::helpers::{bit_length, ensure, is_in_range};
 use crate::types::{R, R0};
 use crate::Q;
 
@@ -375,7 +375,8 @@ pub(crate) fn hint_bit_unpack<const K: usize>(
                 //
                 // 9: if 𝑦[Index − 1] ≥ 𝑦[Index] then return ⊥    ▷ malformed input
                 if y_bytes[usize::from(index) - 1] >= y_bytes[usize::from(index)] {
-                    return Err("Alg 21a: returns ⊥ (9)");
+                    // Form required by formal verification: `break`, not `return`
+                    break; // ⊥ is returned after the loop
 
                     // 10: end if
                 }
@@ -391,22 +392,27 @@ pub(crate) fn hint_bit_unpack<const K: usize>(
 
             // 14: end while
         }
+        // Only the `break` of step 9 leaves Index below y[𝜔 + i]
+        ensure!(index >= y_bytes[omega_u + i], "Alg 21a: returns ⊥ (9)");
 
         // 15: end for
     }
 
+    let mut rest_zero = true;
     // 16: for 𝑖 from Index to 𝜔 − 1 do    ▷ read any leftover bytes in the first 𝜔 bytes of 𝑦
     for i in index..omega.to_le_bytes()[0] {
         //
         // 17: if y[i] != 0 then return ⊥
         if y_bytes[i as usize] != 0 {
-            return Err("Alg 21b: returns ⊥ (17)");
+            // Form required by formal verification: a flag, not `return`
+            rest_zero = false; // ⊥ is returned after the loop
 
             // 18: end if
         }
 
         // 19: end for
     }
+    ensure!(rest_zero, "Alg 21b: returns ⊥ (17)");
 
     debug_assert!(
         h.iter().all(|r| r.0.iter().filter(|&&e| e == 1).sum::<i32>() <= omega),

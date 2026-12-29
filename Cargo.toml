@@ -13,9 +13,10 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/integritychain/fips204"
 # MSRV set at 1.85 for Debian stable (trixie), e.g. https://packages.debian.org/trixie/rustc
 rust-version = "1.85"
-# The NIST and Wycheproof vectors (22 MB gzipped) stay in the repository; the published crate omits
-# them, except the NIST keyGen vectors (480 kB), which distribution packages use to test the FFI
-exclude = ["tests/nist_vectors/*", "!tests/nist_vectors/ML-DSA-keyGen-FIPS204/", "tests/wycheproof/"]
+# The NIST and Wycheproof vectors (22 MB gzipped) and the proof in `formal/`, with its
+# `.gitattributes`, stay in the repository; the published crate omits them, except the NIST keyGen
+# vectors (480 kB), which distribution packages use to test the FFI
+exclude = ["/.gitattributes", "/formal/", "tests/nist_vectors/*", "!tests/nist_vectors/ML-DSA-keyGen-FIPS204/", "tests/wycheproof/"]
 
 
 [features]

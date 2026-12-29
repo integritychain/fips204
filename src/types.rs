@@ -74,7 +74,8 @@ pub mod pre_hash {
 
     /// The digest length in bytes for an OID in this module, or `None` for any other OID.
     pub(crate) fn digest_len(oid: &[u8]) -> Option<usize> {
-        DIGEST_LENS.iter().find(|(known, _)| *known == oid).map(|(_, len)| *len)
+        // Form required by formal verification: `find_map()`, not `find().map()`
+        DIGEST_LENS.iter().find_map(|&(known, len)| (known == oid).then_some(len))
     }
 }
 

@@ -14,3 +14,6 @@ ffi/tests/baseline-*
 ffi/tests/link-two
 ffi/tests/cplusplus
 **/__pycache__/
+formal/.lake
+formal/.tools
+formal/Fips204/Rust
