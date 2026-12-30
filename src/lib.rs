@@ -310,7 +310,8 @@ macro_rules! functionality {
             fn try_keygen_with_rng(
                 rng: &mut impl CryptoRngCore,
             ) -> Result<(PublicKey, PrivateKey), &'static str> {
-                KG::key_gen(rng.as_rngcore())
+                // Form required by formal verification: `rng`, not `rng.as_rngcore()`
+                KG::key_gen(rng)
             }
 
             /// # Algorithm 1 in `KeyGen` trait
@@ -370,11 +371,11 @@ macro_rules! functionality {
                 // 10: 𝑀 ′ ← BytesToBits(IntegerToBytes(0, 1) ∥ IntegerToBytes(|𝑐𝑡𝑥|, 1) ∥ 𝑐𝑡𝑥) ∥ 𝑀
                 // Note: step 6 of sign_internal() is done here, as µ ← H(BytesToBits(tr)||𝑀′, 64)
                 let head = [&self.tr[..], &[0u8], &[ctx.len().to_le_bytes()[0]], ctx];
-                let mu = || ml_dsa::mu(&head, message);
 
                 // 11: 𝜎 ← ML-DSA.Sign_internal(𝑠𝑘, 𝑀 ′ , 𝑟𝑛𝑑)
                 // 12: return 𝜎
-                self.sign_with(rng.as_rngcore(), &mu)
+                // Form required by formal verification: `rng, &|| …`, not `as_rngcore()` or a `let`
+                self.sign_with(rng, &|| ml_dsa::mu(&head, message))
             }
 
 
@@ -416,11 +417,11 @@ macro_rules! functionality {
                 // Note: step 6 of sign_internal() is done here, as µ ← H(BytesToBits(tr)||𝑀′, 64)
                 let head =
                     [&self.tr[..], &[1u8], &[ctx.len().to_le_bytes()[0]], ctx, hash_oid, hash];
-                let mu = || ml_dsa::mu(&head, &[]);
 
                 // 24: 𝜎 ← ML-DSA.Sign_internal(𝑠𝑘, 𝑀 ′ , 𝑟𝑛𝑑)
                 // 25: return 𝜎
-                self.sign_with(rng.as_rngcore(), &mu)
+                // Form required by formal verification: `rng, &|| …`, not `as_rngcore()` or a `let`
+                self.sign_with(rng, &|| ml_dsa::mu(&head, &[]))
             }
 
 
@@ -477,10 +478,10 @@ macro_rules! functionality {
                 // 5: 𝑀′ ← BytesToBits(IntegerToBytes(0, 1) ∥ IntegerToBytes(|ctx|, 1) ∥ ctx) ∥ 𝑀
                 // Note: step 7 of verify_internal() is done here, as µ ← H(BytesToBits(tr)||𝑀′, 64)
                 let head = [&self.tr[..], &[0u8], &[ctx.len().to_le_bytes()[0]], ctx];
-                let mu = || ml_dsa::mu(&head, message);
 
                 // 6: return ML-DSA.Verify_internal(pk, 𝑀′, 𝜎)
-                self.verify_with(&mu, sig)
+                // Form required by formal verification: `&|| …`, not a `let`
+                self.verify_with(&|| ml_dsa::mu(&head, message), sig)
             }
 
             /// # Algorithm 5: `HashML-DSA.Verify(pk, 𝑀, 𝜎, ctx, PH)` on page 21.
@@ -513,10 +514,10 @@ macro_rules! functionality {
                 // Note: step 7 of verify_internal() is done here, as µ ← H(BytesToBits(tr)||𝑀′, 64)
                 let head =
                     [&self.tr[..], &[1u8], &[ctx.len().to_le_bytes()[0]], ctx, hash_oid, hash];
-                let mu = || ml_dsa::mu(&head, &[]);
 
                 // 19: return ML-DSA.Verify_internal(𝑝𝑘, 𝑀′ , 𝜎)
-                self.verify_with(&mu, sig)
+                // Form required by formal verification: `&|| …`, not a `let`
+                self.verify_with(&|| ml_dsa::mu(&head, &[]), sig)
             }
         }
 
@@ -842,7 +843,7 @@ macro_rules! functionality {
         ) -> Result<[u8; SIG_LEN], &'static str> {
             // ξ and rnd are wiped when they go out of scope (FIPS 204 §3.6.3)
             let mut xi = zeroize::Zeroizing::new([0u8; 32]);
-            let (_pk, sk) = ml_dsa::key_gen::<true, K, L, PK_LEN>(rng.as_rngcore(), ETA, &mut xi)?;
+            let (_pk, sk) = ml_dsa::key_gen::<true, K, L, PK_LEN>(rng, ETA, &mut xi)?;
             let mut rnd = zeroize::Zeroizing::new([0u8; 32]);
             rng.try_fill_bytes(&mut rnd[..]).map_err(|_| "Random number generator failed")?;
             // Pure ML-DSA framing of `message` with an empty context

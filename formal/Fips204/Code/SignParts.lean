@@ -123,10 +123,11 @@ theorem expand_mask_spec {H : List ℕ → ℕ → ℕ} (hW : IsShakeWiped H) {p
     pass hashing.expand_mask_loop.body
     step as ⟨n, hn⟩
     tidy
-    apply WP.spec_bind (hW.first _ v)
+    apply WP.spec_bind (shake256_wiped_spec hW _ v)
     intro s4 hs
-    rw [show join (Array.to_slice (Array.make 2#usize [Array.to_slice rho, Array.to_slice (core.num.U16.to_le_bytes n)])) =
-      bytes rho.val ++ twoBytes n.val by rw [← le_bytes16]; simp [join, Array.to_slice]] at hs
+    rw [show join (Array.to_slice (Array.make 3#usize [Array.to_slice rho, Array.to_slice (core.num.U16.to_le_bytes n),
+        Array.to_slice (Std.Array.empty Std.U8)])) = bytes rho.val ++ twoBytes n.val by
+      rw [← le_bytes16]; simp [join, Array.to_slice, bytes, Std.Array.empty]] at hs
     generalize Array.from_slice v s4 = v' at hs ⊢
     step as ⟨e2, hi⟩
     obtain ⟨x, e, hx, hxl⟩ := slice_ v' 0#usize e2 (by simp) (by show e2.val ≤ 640; omega)

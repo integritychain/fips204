@@ -118,6 +118,25 @@ theorem copy_to {N : Std.Usize} (a : Std.Array Std.U8 N) (b : Slice Std.U8) (s e
 
 /-! ## Blocks -/
 
+/-- `ChunksMut::next`: the next n bytes, or as many as are left -/
+theorem chunks_next (s : Slice Std.U8) (n : Std.Usize) {pos : Std.Usize} (h : pos.val < s.val.length) :
+    ∃ (c : Slice Std.U8) (pos' : Std.Usize) (back : core.slice.iter.ChunksMut Std.U8 → Option (Slice Std.U8) → core.slice.iter.ChunksMut Std.U8),
+      core.slice.iter.ChunksMut.Insts.CoreIterTraitsIteratorIteratorMutASlice.next ⟨s, n, pos⟩ = ok (some c, ⟨s, n, pos'⟩, back) ∧
+      pos'.val = min (pos.val + n.val) s.val.length ∧ c.val.length = pos'.val - pos.val ∧
+      ∀ it p, (back it (some p)).slice.val = it.slice.val.setSlice! pos.val p.val := by
+  unfold core.slice.iter.ChunksMut.Insts.CoreIterTraitsIteratorIteratorMutASlice.next
+  simp only
+  rw [ite_eq_right (by omega)]
+  obtain ⟨l, e1, hl⟩ := ex_ok (m := s.len - pos) (p := fun r => r.val = s.val.length - pos.val) (by step as ⟨r, hr⟩; rw [hr, Slice.len_val])
+  obtain ⟨m, hm⟩ : ∃ m : Std.Usize, m = if l < n then l else n := ⟨_, rfl⟩
+  have hm' : m.val = min n.val (s.val.length - pos.val) := by
+    rw [hm]; split <;> rename_i c <;> rw [UScalar.lt_equiv] at c <;> omega
+  obtain ⟨e, e2, he⟩ := ex_ok (m := pos + m) (p := fun r => r.val = pos.val + m.val) (by step as ⟨r, hr⟩; exact hr)
+  obtain ⟨⟨x, back⟩, e3, _, hx, _⟩ := ex_ok (core.slice.index.SliceIndexRangeUsizeSlice.index_mut.step_spec
+    { start := pos, «end» := e } s (by show pos.val ≤ e.val; omega) (by show e.val ≤ s.val.length; omega))
+  rw [e1, bind_ok, ← hm, e2, bind_ok, e3, bind_ok]
+  exact ⟨x, e, _, rfl, by omega, hx, fun it p => by simp [Slice.setSlice!_val]⟩
+
 /-- the bounds of block i, as the code computes them -/
 theorem bounds {α : Type} {i start n K N : Std.Usize} {k : Std.Usize → Std.Usize → Result α} {Q : α → Prop} (hi : i.val < K.val)
     (hN : start.val + K.val * n.val ≤ N.val) (h : ∀ x y : Std.Usize, x.val = start.val + i.val * n.val →

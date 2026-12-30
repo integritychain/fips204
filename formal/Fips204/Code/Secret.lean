@@ -1,12 +1,14 @@
 module
 public import Fips204.Lib.Arith
+public import Fips204.Lib.Parts
 public import Fips204.Code.Sample
 public import Mathlib.Tactic.IntervalCases
 public import Fips204.Lib.Sim
 /-!
-# Sampling the secret vectors
+# Hashing secret input, and sampling the secret vectors
 
-`rej_bounded_poly` is Algorithm 31 and `expand_s` is Algorithm 33, for a hash that satisfies `IsShakeWiped`.
+For a hash that satisfies `IsShakeWiped`, `shake256_wiped` gives the first bytes of SHAKE256, `rej_bounded_poly` is Algorithm 31 and `expand_s` is
+Algorithm 33.
 -/
 @[expose] public section
 open Aeneas Aeneas.Std Result ControlFlow
@@ -59,39 +61,60 @@ theorem coeff_from_half_byte_spec (eta : Std.I32) (b : Std.U8) {η : ℕ} (hη :
     · have d : ¬ x < 9#i32 := by rw [IScalar.lt_equiv]; show ¬ x.val < 9; omega
       simp [d, c]
 
-/-- overwriting a slice of bytes returns -/
-theorem zeroize_ok (s : Slice Std.U8) :
-    Slice.Insts.ZeroizeZeroize.zeroize U8.Insts.ZeroizeDefaultIsZeroes s ⦃ _ => True ⦄ := by
-  obtain ⟨z, hz⟩ : ∃ z, U8.Insts.ZeroizeDefaultIsZeroes.coredefaultDefaultInst.default = ok z := ⟨_, rfl⟩
-  unfold Slice.Insts.ZeroizeZeroize.zeroize
-  rw [hz, bind_ok]
-  exact (WP.spec_ok _).mpr trivial
-
-instance : Inhabited (Slice Std.U8) := ⟨Slice.new _⟩
-
-/-- the first loop absorbs the three parts of the seed -/
-theorem absorb_loop {Core Buffer : Type} {Abs : Core → Buffer → List ℕ → Prop} {N : Std.Usize}
-    {body : core.array.iter.IntoIter (Slice Std.U8) N × Core × Buffer →
-      Result (ControlFlow (core.array.iter.IntoIter (Slice Std.U8) N × Core × Buffer) (Core × Buffer))}
-    (rhos : Std.Array (Slice Std.U8) N) {c : Core} {b : Buffer} (h0 : Abs c b [])
-    (hs : ∀ (k : ℕ) (c : Core) (b : Buffer) (m : List ℕ), k < N.val → Abs c b m → body (⟨rhos, k⟩, c, b) ⦃ r => ∃ c' b',
-      r = .cont (⟨rhos, k+1⟩, c', b') ∧ Abs c' b' (m ++ bytes (rhos.val[k]!).val) ⦄)
-    (he : ∀ c b, body (⟨rhos, N.val⟩, c, b) = ok (.done (c, b))) :
-    loop body (⟨rhos, 0⟩, c, b) ⦃ r => Abs r.1 r.2 (join (Array.to_slice rhos)) ⦄ := by
-  apply iterate (fun k (p : core.array.iter.IntoIter (Slice Std.U8) N × Core × Buffer) =>
-    p.1 = ⟨rhos, k⟩ ∧ Abs p.2.1 p.2.2 ((rhos.val.take k).flatMap fun s => bytes s.val)) (Nat.zero_le N.val) ⟨rfl, by simpa using h0⟩
-  · rintro k ⟨_, c, b⟩ _ hk ⟨rfl, h⟩
-    apply WP.spec_mono (hs k c b _ hk h)
-    rintro _ ⟨c', b', rfl, h'⟩
-    have hl : k < rhos.val.length := by simpa using hk
-    refine ⟨rfl, ?_⟩
-    simp only
-    rw [List.take_succ_eq_append_getElem hl, List.flatMap_append]
-    simpa [getElem!_pos rhos.val k hl] using h'
-  · rintro ⟨_, c, b⟩ ⟨rfl, h⟩
-    rw [List.take_of_length_le (by simp)] at h
-    rw [he]
-    exact (WP.spec_ok _).mpr (by simpa [join, Array.to_slice] using h)
+/-- **`shake256_wiped(parts, &mut a)`** fills a with the first bytes of SHAKE256 -/
+theorem shake256_wiped_spec (hW : IsShakeWiped H) (parts : Std.Array (Slice Std.U8) 3#usize) {N : Std.Usize}
+    (a : Std.Array Std.U8 N) : hashing.shake256_wiped parts (Array.to_slice a) ⦃ r =>
+      bytes (Array.from_slice a r).val = first N.val (H (join (Array.to_slice parts))) ⦄ := by
+  have hl : (Array.to_slice a).val.length = N.val := by simp
+  generalize Array.to_slice a = out at hl ⊢
+  obtain ⟨Abs, At, B⟩ := hW
+  unfold hashing.shake256_wiped hashing.shake256_wiped_loop0 hashing.shake256_wiped_loop0.body
+    hashing.shake256_wiped_loop1 hashing.shake256_wiped_loop1.body
+  refine B.begin parts (WP.spec · _) fun x hx => ?_
+  generalize join (Array.to_slice parts) = m at hx ⊢
+  rw [show core.slice.Slice.chunks_mut out 136#usize = ok (⟨out, 136#usize, 0#usize⟩, fun it => it.slice) from rfl, bind_ok]
+  simp only [uncurry_apply_pair]
+  -- before pass k, 136·k bytes are written, or all; `back` makes these writes and leaves the rest alone
+  apply WP.spec_bind (iterate (n := (N.val + 135) / 136) (post := fun r => bytes (r.2 r.1).slice.val = first N.val (H m))
+    (fun k p => At p.2.2 m (136 * k) ∧ ∃ pos : Std.Usize, p.1 = ⟨out, 136#usize, pos⟩ ∧ pos.val = min (136 * k) N.val ∧
+      ∀ it, it.slice.val.length = N.val → bytes (p.2.1 it).slice.val = first pos.val (H m) ++ (bytes it.slice.val).drop pos.val)
+    (Nat.zero_le _) ⟨hx, 0#usize, rfl, by simp, fun it _ => by simp [first]⟩ ?_ ?_)
+  · intro r hr
+    have hr' : (r.2 r.1).slice.val.length = N.val := by have := congrArg List.length hr; simpa [first] using this
+    refine (WP.spec_ok _).mpr ?_
+    rw [Array.from_slice_val _ _ hr', hr]
+  · rintro k ⟨_, back, x⟩ _ hk ⟨hx, pos, rfl, hp, hb⟩
+    obtain ⟨c, pos', put, e, hp', hc, hput⟩ := chunks_next out 136#usize (pos := pos) (by omega)
+    replace hp' : pos'.val = min (pos.val + 136) N.val := hl ▸ hp'
+    rw [e, bind_ok]
+    apply WP.spec_bind (B.next x m _ hx)
+    rintro ⟨block, x1⟩ ⟨hx1, s, e1, hs⟩
+    simp only [uncurry_apply_pair] at hx1 e1 ⊢
+    have hs' : s.val.length = 136 := by simpa using congrArg List.length hs
+    obtain ⟨s1, e2, h1⟩ : ∃ s1 : Slice Std.U8, core.slice.index.Slice.index (core.slice.index.SliceIndexRangeToUsizeSlice Std.U8) s
+        { «end» := Slice.len c } = ok s1 ∧ s1.val = s.val.take c.val.length :=
+      ⟨_, ite_eq_left (by rw [show c.len.val = c.val.length from Slice.len_val c]; show _ ≤ s.val.length; omega), by simp [List.slice]⟩
+    have hs1 : s1.val.length = c.val.length := by rw [h1, List.length_take]; omega
+    obtain ⟨_, e3, rfl⟩ := ex_ok (core.slice.Slice.copy_from_slice.step_spec core.marker.CopyU8 c s1 hs1.symm)
+    rw [e1, bind_ok, e2, bind_ok, e3, bind_ok]
+    apply WP.spec_bind (B.write block)
+    rintro ⟨s2, _⟩ _
+    apply WP.spec_bind (zeroize_ok s2)
+    rintro _ _
+    refine (WP.spec_ok _).mpr ⟨by rwa [Nat.mul_succ], pos', rfl, by omega, fun it hit => ?_⟩
+    rw [hb _ (by rw [hput]; simp [hit]), hput, ← bytes_drop, drop_setSlice _ _ _ (by omega), bytes_append, h1, bytes_take, hs, ← h1, hs1,
+      show pos'.val = pos.val + c.val.length by omega, ← List.append_assoc, bytes_drop]
+    unfold first
+    rw [List.range_add, List.map_append, ← List.map_take, List.take_range, List.map_map, show min c.val.length 136 = c.val.length by omega,
+      show 136 * k = pos.val by omega]
+    rfl
+  · rintro ⟨_, back, x⟩ ⟨_, pos, rfl, hp, hb⟩
+    have hp : pos.val = N.val := by omega
+    unfold core.slice.iter.ChunksMut.Insts.CoreIterTraitsIteratorIteratorMutASlice.next
+    rw [ite_eq_left (by show pos.val = out.val.length; omega), bind_ok]
+    refine (WP.spec_ok _).mpr ?_
+    show bytes (back _).slice.val = _
+    rw [hb _ hl, hp, List.drop_eq_nil_of_le (by rw [bytes_length, hl]), List.append_nil]
 
 /-- **`rej_bounded_poly`** is Algorithm 31, whatever the buffer holds -/
 theorem rej_bounded_poly_sim (hS : IsShakeWiped H) (eta : Std.I32) {η : ℕ} (hη : eta.val = η) (h24 : η = 2 ∨ η = 4)
@@ -108,30 +131,9 @@ theorem rej_bounded_poly_sim (hS : IsShakeWiped H) (eta : Std.I32) {η : ℕ} (h
   generalize (call_in% hashing.rej_bounded_poly_loop1.body deref 1) = read at B ⊢
   generalize (call_in% hashing.rej_bounded_poly pad_with_zeros 1) = pad at B ⊢
   generalize (call_in% hashing.rej_bounded_poly as_mut_slice 1) = write at B ⊢
-  obtain ⟨c, b, rfl, rfl, hcb⟩ := B.start
-  simp only [lift, bind_ok,
-    show Array.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter.into_iter rhos = ok ⟨rhos, 0⟩ from rfl]
-  -- absorb the seed
-  refine Sim.step (absorb_loop rhos hcb ?_ ?_) ?_
-  · intro k c b m hk h
-    simp only
-    rw [array_next _ _ hk, bind_ok]
-    simp only [uncurry_apply_pair]
-    apply WP.spec_bind (B.absorb c b m _ h)
-    rintro ⟨b', c'⟩ h'
-    exact (WP.spec_ok _).mpr ⟨c', b', rfl, h'⟩
-  · intro c b
-    simp only
-    rw [array_end, bind_ok]
-    rfl
-  rintro ⟨c, b⟩ hm
-  rw [hj] at hm
-  refine Sim.step (B.finish c b m hm) ?_
-  rintro ⟨x, _, b'⟩ hx
-  simp only at hx ⊢
-  refine Sim.step (B.pad b') fun ⟨g, _⟩ _ => ?_
-  refine Sim.step (B.write g) fun ⟨s, _⟩ _ => ?_
-  refine Sim.step (zeroize_ok s) fun _ _ => ?_
+  refine B.begin rhos (Sim _ · _) fun x hx => ?_
+  rw [hj] at hx
+  simp only [lift, bind_ok]
   refine Sim.step (B.next x m 0 hx) ?_
   rintro ⟨block, x1⟩ ⟨hx1, hb⟩
   simp only [uncurry_apply_pair] at hx1 hb ⊢

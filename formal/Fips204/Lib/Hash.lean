@@ -3,7 +3,7 @@ public import Fips204.Lib.Data
 /-!
 # Using the assumptions about SHAKE
 
-`IsShake` and `IsShakeWiped`, from `Claim.lean`, for reading into an array.
+`IsShake`, from `Claim.lean`, for reading into an array, and `IsShakeWiped` for what the functions that hash secret data have in common.
 -/
 @[expose] public section
 open Aeneas Aeneas.Std Result ControlFlow
@@ -46,13 +46,74 @@ theorem IsShake.read_first {H G : List ℕ → ℕ → ℕ} (hS : IsShake H G) (
   intro x hx
   exact WP.spec_mono (h2.array hx a) fun r h => by rw [h.2]; simp [first]
 
-/-- `shake256_wiped(parts, &mut a)` -/
-theorem IsShakeWiped.first {H : List ℕ → ℕ → ℕ} (hW : IsShakeWiped H) (parts : Slice (Slice Std.U8)) {N : Std.Usize} (a : Std.Array Std.U8 N) :
-    hashing.shake256_wiped parts (Array.to_slice a) ⦃ r => bytes (Array.from_slice a r).val = Spec.first N.val (H (join parts)) ⦄ := by
-  have hl : (Array.to_slice a).val.length = N.val := by simp
-  obtain ⟨_, _, B⟩ := hW
-  apply WP.spec_mono (B.wiped parts _)
-  intro r hr
-  rw [hl] at hr
-  rw [Array.from_slice_val _ _ (by have := congrArg List.length hr; simpa [bytes] using this), hr]; rfl
+/-! ## SHAKE256 one block at a time -/
+
+/-- overwriting a slice of bytes returns -/
+theorem zeroize_ok (s : Slice Std.U8) :
+    Slice.Insts.ZeroizeZeroize.zeroize U8.Insts.ZeroizeDefaultIsZeroes s ⦃ _ => True ⦄ := by
+  obtain ⟨z, hz⟩ : ∃ z, U8.Insts.ZeroizeDefaultIsZeroes.coredefaultDefaultInst.default = ok z := ⟨_, rfl⟩
+  unfold Slice.Insts.ZeroizeZeroize.zeroize
+  rw [hz, bind_ok]
+  exact (WP.spec_ok _).mpr trivial
+
+instance : Inhabited (Slice Std.U8) := ⟨Slice.new _⟩
+
+section
+variable {Core Buffer Reader Block : Type} {H : List ℕ → ℕ → ℕ} {c0 : Result Core} {b0 : Result Buffer}
+  {absorb : Buffer → Slice Std.U8 → Core → Result (Buffer × Core)} {finish : Core → Buffer → Result (Reader × Core × Buffer)}
+  {next : Reader → Result (Block × Reader)} {read : Block → Result (Slice Std.U8)} {pad : Buffer → Result (Block × (Block → Buffer))}
+  {write : Block → Result (Slice Std.U8 × (Slice Std.U8 → Block))} {Abs : Core → Buffer → List ℕ → Prop} {At : Reader → List ℕ → ℕ → Prop}
+  {N : Std.Usize}
+
+variable (absorb N) in
+/-- one pass of the loop that absorbs the parts of a message -/
+abbrev absorbPart : core.array.iter.IntoIter (Slice Std.U8) N × Core × Buffer →
+    Result (ControlFlow (core.array.iter.IntoIter (Slice Std.U8) N × Core × Buffer) (Core × Buffer)) := fun (it, c, b) => do
+  let (o, it) ← core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.next it
+  match o with
+  | none => ok (done (c, b))
+  | some s =>
+    let (b, c) ← absorb b s c
+    ok (cont (it, c, b))
+
+/-- A function that hashes secret data starts so: it absorbs the parts, makes a reader x, and wipes the buffer. To show `P` of the function,
+    show it of what follows, `k x`. -/
+theorem Blocks.begin (B : Blocks H c0 b0 absorb finish next read pad write Abs At) (parts : Std.Array (Slice Std.U8) N) {R : Type}
+    (P : Result R → Prop) {k : Reader → Result R} (h : ∀ x, At x (join (Array.to_slice parts)) 0 → P (k x)) : P (do
+      let c ← c0
+      let b ← b0
+      let it ← Array.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter.into_iter parts
+      let (c, b) ← loop (absorbPart absorb N) (it, c, b)
+      let (x, _, b) ← finish c b
+      let (g, _) ← pad b
+      let (s, _) ← write g
+      let _ ← Slice.Insts.ZeroizeZeroize.zeroize U8.Insts.ZeroizeDefaultIsZeroes s
+      k x) := by
+  obtain ⟨c, b, rfl, rfl, h0⟩ := B.start
+  have h1 : loop (absorbPart absorb N) (⟨parts, 0⟩, c, b) ⦃ r => Abs r.1 r.2 (join (Array.to_slice parts)) ⦄ := by
+    apply iterate (fun k p => p.1 = ⟨parts, k⟩ ∧ Abs p.2.1 p.2.2 ((parts.val.take k).flatMap fun s => bytes s.val)) (Nat.zero_le N.val)
+      ⟨rfl, by simpa using h0⟩
+    · rintro k ⟨_, c, b⟩ _ hk ⟨rfl, h⟩
+      simp only [absorbPart]
+      rw [array_next _ _ hk, bind_ok]
+      apply WP.spec_bind (B.absorb c b _ _ h)
+      rintro ⟨b', c'⟩ h'
+      have hl : k < parts.val.length := by simpa using hk
+      refine (WP.spec_ok _).mpr ⟨rfl, ?_⟩
+      rw [List.take_succ_eq_append_getElem hl, List.flatMap_append]
+      simpa [getElem!_pos parts.val k hl] using h'
+    · rintro ⟨_, c, b⟩ ⟨rfl, h⟩
+      rw [List.take_of_length_le (by simp)] at h
+      simp only [absorbPart]
+      rw [array_end, bind_ok]
+      exact (WP.spec_ok _).mpr (by simpa [join, Array.to_slice] using h)
+  obtain ⟨⟨c, b⟩, e1, h1⟩ := ex_ok h1
+  obtain ⟨⟨x, _, b⟩, e2, hx⟩ := ex_ok (B.finish c b _ h1)
+  obtain ⟨⟨g, _⟩, e3, _⟩ := ex_ok (B.pad b)
+  obtain ⟨⟨s, _⟩, e4, _⟩ := ex_ok (B.write g)
+  obtain ⟨_, e5, _⟩ := ex_ok (zeroize_ok s)
+  simp only [bind_ok, show Array.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter.into_iter parts = ok ⟨parts, 0⟩ from rfl, e1, uncurry_apply_pair,
+    e2, e3, e4, e5]
+  exact h x hx
+end
 end fips204

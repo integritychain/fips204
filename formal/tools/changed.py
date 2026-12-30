@@ -18,7 +18,7 @@ def definitions(file):
 
 def same(x, y): return x is not None and y is not None and x.split() == y.split()
 
-def lines(text): return [l.strip() for l in text.splitlines() if 'typenum' not in l]
+def lines(text): return [l.strip() for l in text.splitlines() if not re.search(r'typenum|generic_array\.GenericArray[ I]', l)]
 
 def listed(file, name, text):
     """not the copies for 65 and 87, apart from their constants; of a closure only its body, not its type and what wraps it"""

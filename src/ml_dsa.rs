@@ -70,7 +70,7 @@ pub(crate) fn key_gen_internal<
     // 1: (rho, rho′, 𝐾) ∈ 𝔹^{32} × 𝔹^{64} × 𝔹^{32} ← H(𝜉||IntegerToBytes(𝑘,1)||IntegerToBytes(ℓ,1),128)
     // ρ′ and K are wiped when they go out of scope (FIPS 204 §3.6.3); K is copied into sk
     let mut h2 = Zeroizing::new([0u8; 128]);
-    shake256_wiped(&[xi, &[K.to_le_bytes()[0]], &[L.to_le_bytes()[0]]], &mut h2[..]);
+    shake256_wiped([xi, &[K.to_le_bytes()[0]], &[L.to_le_bytes()[0]]], &mut h2[..]);
     let rho: [u8; 32] = h2[0..32].try_into().expect("Alg 6: try_into fail");
     let rho_prime: &[u8; 64] = h2[32..96].try_into().expect("Alg 6: try_into fail");
     let cap_k: &[u8; 32] = h2[96..128].try_into().expect("Alg 6: try_into fail");
@@ -220,7 +220,7 @@ pub(crate) fn sign_internal<
     // 7: ρ″ ← H(K || rnd || µ, 64)    ▷ Compute private random seed
     // ρ″ is wiped when it goes out of scope (FIPS 204 §3.6.3)
     let mut rho_prime = Zeroizing::new([0u8; 64]);
-    shake256_wiped(&[cap_k, rnd, mu], &mut rho_prime[..]);
+    shake256_wiped([cap_k, rnd, mu], &mut rho_prime[..]);
 
     // 8: κ ← 0    ▷ Initialize counter κ
     // 9: (z, h) ← ⊥    ▷ we will handle ⊥ inline with 'continue'

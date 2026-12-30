@@ -142,7 +142,7 @@ theorem key_gen_internal_sim (hS : IsShake H G) (hW : IsShakeWiped H) {p : Param
   obtain ⟨lb, hlb, e2⟩ := low_byte_usize L (by omega)
   rw [e1, bind_ok, e2, bind_ok]
   -- the 128 bytes
-  refine Sim.step (hW.first _ _) fun h hh => ?_
+  refine Sim.step (shake256_wiped_spec hW _ _) fun h hh => ?_
   rw [show join (Array.to_slice (Array.make 3#usize [Array.to_slice xi, Array.to_slice (Array.make 1#usize [kb]),
     Array.to_slice (Array.make 1#usize [lb])])) = bytes xi.val ++ [p.k, p.l] by
       simp [join, Array.to_slice, bytes, hkb, hlb, hK, hL]] at hh

@@ -460,7 +460,7 @@ theorem sign_internal_sim (hS : IsShake H G) (hW : IsShakeWiped H) {p : Params} 
   rintro Ah A ⟨hA, hret⟩
   -- ρ″
   tidy
-  refine Sim.step (hW.first _ _) fun r hr => ?_
+  refine Sim.step (shake256_wiped_spec hW _ _) fun r hr => ?_
   generalize Array.from_slice _ r = rho at hr ⊢
   have hr : bytes rho.val = first 64 (H (skK sk ++ bytes rnd.val ++ bytes mu.val)) := by
     refine hr.trans (congrArg (fun m => first 64 (H m)) ?_)

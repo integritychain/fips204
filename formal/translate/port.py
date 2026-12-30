@@ -15,7 +15,12 @@ def split(text):
     head, *declarations = re.split(r'(?m)^(?=/-- )', text)
     return head, declarations
 
-def names(text): return set(re.findall(r'(?m)^(?:@\[\w+\] )?(?:axiom|def|structure)\s+([\w.]+)', text))
+def names(text): return set(re.findall(r'(?m)^(?:@\[\w+\] )?(?:axiom|(?:impl_)?def|structure)\s+([\w.]+)', text))
+
+def without(text, name):
+    """without the declarations that have this name (a pattern)"""
+    head, declarations = split(text)
+    return head + ''.join(d for d in declarations if not any(re.fullmatch(name, n) for n in names(d)))
 
 def spell(text):
     """names and signs that Aeneas prints in a form that Lean does not read"""
@@ -61,27 +66,24 @@ def writing_iterators(text):
         ('adapters.take.IteratorTake.next', NUMBERED, 'ChunksMut.take_next')):
         text = re.sub(rf'core\.iter\.{re.escape(function)}\s+{instance}', f'core.slice.iter.{model}', text)
     # the instances of Iterator for the two do not type-check, and nothing uses them now
-    instance = rf'def\s+core\.slice\.iter\.(IterMut|ChunksMut)\.{ITERATOR}(T|Slice)\b(?!\.)'
-    head, declarations = split(text)
-    text = head + ''.join(d for d in declarations if not re.search(instance, d))
+    text = without(text, rf'core\.slice\.iter\.(IterMut|ChunksMut)\.{ITERATOR}(T|Slice)')
     left = re.search(r'core\.iter\.\S+\s+\(+core\.slice\.iter\.\w+Mut\.Insts', text)
     if left: sys.exit(f'port.py: an iterator that writes, without a model: {left[0]}')
     return text
 
-DIGEST_BLOCKS = 'block_buffer.BlockBuffer.digest_blocks'
-CLOSURE = r'hashing\.rej_bounded_poly\.closure\.Insts\.[\w.]+'
-
 def digest_blocks(text):
-    """buffer.digest_blocks(r, |blocks| core.update_blocks(blocks)), in rej_bounded_poly: Aeneas gives a wrong type to a closure that captures &mut core,
-    and to the function that it is passed to. Both become one function without a body, digest_blocks_core (Models.lean)."""
-    text, n = re.subn(re.escape(DIGEST_BLOCKS) + r'\s(?:(?!:=).)*?CTEST\)\s+buffer\s+r\s+core\b(?!\.)', DIGEST_BLOCKS + '_core buffer r core', text, flags=re.S)
-    body = (r'def\s+' + CLOSURE + r'\.call_mut\s(?:(?!:= do).)*:= do\n  let sc ←\n    sha3\.Shake256Core\.Insts\.DigestCore_apiUpdateCore\w+\.update_blocks\n'
-            r'      c tupled_args\n  let back := fun c1 => c1\n  ok \(sc, back\)\n')
-    if n != 1 or not re.search(body, text, re.S): sys.exit('port.py: the closure in rej_bounded_poly is not core.update_blocks')
-    head, declarations = split(text)
-    declarations = [d for d in declarations if not re.search(r'(?m)^(def)?\s+' + CLOSURE, d)]
-    # there a variable with the name core hides the namespace core
-    return head + ''.join(re.sub(r'\bcore\b(?![.:])', 'core0', d) if 'hashing.rej_bounded_poly' in d else d for d in declarations)
+    """buffer.digest_blocks(r, |blocks| core.update_blocks(blocks)): Aeneas gives a wrong type to a closure that captures &mut core, and to the function that
+    it is passed to. Both become one function without a body, digest_blocks_core (Models.lean)."""
+    right = (r'def\s+([\w.]+\.closure(?:_\d+)?)\.Insts\.\w+\.call_mut\s(?:(?!:= do).)*:= do\n  let sc ←\n'
+             r'    sha3\.Shake256Core\.Insts\.DigestCore_apiUpdateCore\w+\.update_blocks\n      c tupled_args\n  let back := fun c1 => c1\n  ok \(sc, back\)\n')
+    closures = '|'.join(map(re.escape, re.findall(right, text, re.S)))
+    function = r'block_buffer\.BlockBuffer\.digest_blocks'
+    # what follows its name: instances; the first closure, which has to be one of these, and its const generics; buffer, r and core
+    text = re.sub(rf'({function})\s(?:(?!closure)[\w.()\s])*?[\s(](?:{closures})\.Insts\.\w+(?:[\w\s]+\))?((?:\s+\w+){{3}}\n)', r'\1_core\2', text)
+    if re.search(rf'{function}\s', text): sys.exit('port.py: a closure in a call of digest_blocks is not core.update_blocks')
+    head, declarations = split(without(text, rf'({closures})\.Insts\..*'))
+    # a variable with the name core hides the namespace core. It gets a name that no variable in Rust has
+    return head + ''.join(re.sub(r'\bcore\b(?![.:])', "core'", d) if re.search(r'(let |\()core\b(?!\.)', d) else d for d in declarations)
 
 def lending_closures(text):
     """A closure that holds a &mut gives the borrowed value back beside its result: for impl FnOnce() -> R, the result is R and the closure. Aeneas

@@ -65,7 +65,7 @@ unsafe def main (args : List String) : IO UInt32 := do
     let bad := outside.filter fun a => !harmless (env.find? a).get!.type
     for a in bad do wrong := wrong.push s!"an axiom that says something: {a}"
     unless wrong.isEmpty do
-      for w in wrong.push "See FORMAL.md, section 3" do IO.println w
+      for w in wrong.push "See \"When the code has changed\" in README.md" do IO.println w
       return 1
     IO.println s!"   {offered.size} public items are in the claim or under \"Not shown\""
     IO.println s!"   {own.length} declarations rest on the axioms of Lean and {outside.size} items without a body"

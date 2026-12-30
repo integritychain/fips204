@@ -62,16 +62,14 @@ elab "call_in% " f:ident g:ident k:num : term => do
   unless (← getConstInfo e.getAppFn.constName!) matches .axiomInfo _ do throwError "{e.getAppFn} has a body"
   return e.stripArgsN k.getNat
 
-/-- SHAKE256 in one call, `wiped`, and one block at a time. `Abs c b m`: core c and buffer b have absorbed m. `At x m n`: the reader x has absorbed
+/-- SHAKE256 one block at a time. `Abs c b m`: core c and buffer b have absorbed m. `At x m n`: the reader x has absorbed
     m and has given out n bytes. A block is 136 bytes. -/
-structure Blocks {Core Buffer Reader Block : Type} (H : List ℕ → ℕ → ℕ) (wiped : Slice (Slice Std.U8) → Slice Std.U8 → Result (Slice Std.U8))
-    (core : Result Core) (buffer : Result Buffer)
+structure Blocks {Core Buffer Reader Block : Type} (H : List ℕ → ℕ → ℕ) (core : Result Core) (buffer : Result Buffer)
     (absorb : Buffer → Slice Std.U8 → Core → Result (Buffer × Core))
     (finish : Core → Buffer → Result (Reader × Core × Buffer)) (next : Reader → Result (Block × Reader))
     (read : Block → Result (Slice Std.U8)) (pad : Buffer → Result (Block × (Block → Buffer)))
     (write : Block → Result (Slice Std.U8 × (Slice Std.U8 → Block)))
     (Abs : Core → Buffer → List ℕ → Prop) (At : Reader → List ℕ → ℕ → Prop) : Prop where
-  wiped : ∀ parts out, wiped parts out ⦃ r => bytes r.val = (List.range out.val.length).map (H (join parts)) ⦄
   start : ∃ c b, core = ok c ∧ buffer = ok b ∧ Abs c b []
   absorb : ∀ c b m s, Abs c b m → absorb b s c ⦃ r => Abs r.2 r.1 (m ++ bytes s.val) ⦄
   finish : ∀ c b m, Abs c b m → finish c b ⦃ r => At r.1 m 0 ⦄
@@ -81,10 +79,10 @@ structure Blocks {Core Buffer Reader Block : Type} (H : List ℕ → ℕ → ℕ
   pad : ∀ b, pad b ⦃ _ => True ⦄
   write : ∀ b, write b ⦃ _ => True ⦄
 
-/-- **The assumption for key generation**: `shake256_wiped` gives the first bytes of SHAKE256, and the block-level calls
-    in `rej_bounded_poly` are SHAKE256 one block at a time -/
+/-- **The assumption for secret input**: the block-level calls in `rej_bounded_poly`, which are those of `shake256_wiped` too, are SHAKE256 one block at
+    a time -/
 def IsShakeWiped (H : List ℕ → ℕ → ℕ) : Prop :=
-  ∃ Abs At, Blocks H hashing.shake256_wiped (call_in% hashing.rej_bounded_poly Shake256Core.Insts.CoreDefaultDefault.default 0)
+  ∃ Abs At, Blocks H (call_in% hashing.rej_bounded_poly Shake256Core.Insts.CoreDefaultDefault.default 0)
     (call_in% hashing.rej_bounded_poly BlockBuffer.Insts.CoreDefaultDefault.default 0)
     (call_in% hashing.rej_bounded_poly_loop0.body digest_blocks_core 3)
     (call_in% hashing.rej_bounded_poly finalize_xof_core 2) (call_in% hashing.rej_bounded_poly read_block 1)

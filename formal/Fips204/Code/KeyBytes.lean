@@ -151,26 +151,18 @@ theorem chunk_next (s : Slice Std.U8) {n pos k left pos' k' left' : Std.Usize} (
     ∃ (c : Slice Std.U8) (back : Chunks Std.U8 → Option (Std.Usize × Slice Std.U8) → Chunks Std.U8),
       core.slice.iter.ChunksMut.take_next (chunkAt s n pos k left) = ok (some (k, c), chunkAt s n pos' k' left', back) ∧
       c.val.length = n.val ∧ ∀ t p, (back t (some p)).iter.iter.slice.val = t.iter.iter.slice.val.setSlice! pos.val p.2.val := by
-  have hs : s.length = s.val.length := rfl
-  unfold core.slice.iter.ChunksMut.take_next chunkAt core.slice.iter.ChunksMut.Insts.CoreIterTraitsIteratorIteratorMutASlice.next
-  simp only
-  rw [ite_eq_right (by omega), ite_eq_right (by omega)]
+  unfold core.slice.iter.ChunksMut.take_next chunkAt
+  rw [ite_eq_right (by show left.val ≠ 0; omega)]
   obtain ⟨a, ea, ha⟩ := ex_ok (m := left - 1#usize) (p := fun r => r.val = left'.val) (by step as ⟨r, hr⟩; omega)
   obtain rfl : a = left' := UScalar.eq_of_val_eq ha
-  obtain ⟨b, eb, hb⟩ := ex_ok (m := s.len - pos) (p := fun r => r.val = s.val.length - pos.val) (by
-    step as ⟨r, hr⟩; rw [hr, Slice.len_val])
-  have hlt : ¬ b < n := by rw [UScalar.lt_equiv, hb]; omega
-  obtain ⟨c, ec, hc⟩ := ex_ok (m := pos + n) (p := fun r => r.val = pos'.val) (by step as ⟨r, hr⟩; omega)
-  obtain rfl : c = pos' := UScalar.eq_of_val_eq hc
   obtain ⟨d, ed, hd⟩ := ex_ok (m := k + 1#usize) (p := fun r => r.val = k'.val) (by step as ⟨r, hr⟩; omega)
   obtain rfl : d = k' := UScalar.eq_of_val_eq hd
-  obtain ⟨⟨x, back⟩, e1, _, h4, _⟩ := ex_ok (core.slice.index.SliceIndexRangeUsizeSlice.index_mut.step_spec
-    { start := pos, «end» := c } s (by show pos.val ≤ c.val; omega) (by show c.val ≤ _; omega))
-  rw [ea, bind_ok, eb, bind_ok, ite_eq_right hlt, ec, bind_ok, e1, bind_ok]
-  simp only [uncurry_apply_pair, bind_ok]
+  obtain ⟨c, pos1, put, e, hp, hc, hput⟩ := chunks_next s n (pos := pos) (by omega)
+  obtain rfl : pos1 = pos' := UScalar.eq_of_val_eq (by omega)
+  rw [ea, bind_ok, e, bind_ok]
+  simp only [uncurry_apply_pair]
   rw [ed, bind_ok]
-  exact ⟨x, _, rfl, by have : x.length = c.val - pos.val := h4; have : x.length = x.val.length := rfl; omega,
-    fun t p => by simp [Slice.setSlice!_val]⟩
+  exact ⟨c, _, rfl, by omega, fun t p => hput _ _⟩
 
 theorem blqd_encode : encodings.pk_encode.BLQD ⦃ r => r.val = 10 ⦄ := by
   have : encodings.pk_encode.BLQD = encodings.pk_decode.BLQD := by

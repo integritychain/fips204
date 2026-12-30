@@ -1,6 +1,6 @@
 #!/bin/bash
 # selftest.sh: would check.sh notice? It runs check.sh, which has to pass, and then asks the same about things that are wrong. Each has to be refused, for the
-# right reason. For a release, and after an update of a tool. 6 minutes on 24 threads. What it writes here, git ignores; at the end all is as before.
+# right reason. For a release, and after an update of a tool. 9 minutes on 24 threads. What it writes here, git ignores; at the end all is as before.
 set -e; . "$(dirname "$0")/../check.sh"
 code=Fips204/Rust/Funs.lean; planted=Fips204/Rust/Planted; library=.lake/packages/plausible
 back() { cp "$w/Funs.lean" $code; rm -f $planted.lean .lake/build/*/lean/$planted.* .lake/build/ir/$planted.*; git -C $library checkout -q README.md; }
@@ -19,11 +19,15 @@ mistake() {   # WHERE WHAT OLD NEW, in the translated code: it still compiles, b
 }
 
 echo; echo "Refused, as it should be:"
+cp -r ../src "$w/src"; sed -i 's/let x = partial_reduce32(a);/& #[cfg(target_arch = "aarch64")] let x = x + 1;/' "$w/src/helpers.rs"
+TREE=$w/src refused "a line of the crate that only Arm has" "For aarch64-apple-darwin the translation is another one" same aarch64-apple-darwin
 echo >> $library/README.md
 refused "a library that was edited" "has local changes" build
 back
 plant 'theorem planted : 1 = 2 := sorry'
 refused 'a proof with a "sorry"' "declaration uses" build
+{ sed 's/^def Claim : Prop := .* IsShakeWiped H →$/& (∀ m i, H m i = 0 ∧ H m i = 1) →/' Fips204/Claim.lean; grep -v ^import check/Assumptions.lean; } > "$w/claim.lean"
+refused "an assumption that nothing meets" "Claim ↔" lake env lean "$w/claim.lean"
 echo 'def planted : Nat := 0' > "$w/models"
 refused "a library model without a test" "check/Models.lean has no test for planted" named "$w/models"
 
@@ -55,4 +59,5 @@ mistake Fips204/Code "verifying accepts a z at its bound" "if i < i1
     then ok right"
 mistake Fips204/Code "loading checks s2 twice, and s1 never" "types.R)) i3 i4" "types.R)) i4 i4"
 mistake check/Models.lean "zeroize writes a 1" "DefaultInst := core.default.DefaultI32" "DefaultInst := { default := ok 1#i32 }"
+back; echo >> $code; refused "a translation that has changed since step 1" "Fips204/Rust has changed" untouched
 back; build; echo "check.sh can say no."

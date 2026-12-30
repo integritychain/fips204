@@ -43,7 +43,8 @@ pub(crate) fn h256_xof_two(v: &[&[u8]], w: &[&[u8]]) -> impl XofReader {
 /// copy, so that the block buffer (which keeps the unprocessed tail of the input) and each squeezed
 /// block can be wiped (FIPS 204 §3.6.3). The Keccak state is wiped on drop by the sha3 `zeroize`
 /// feature, and the copies that sha3 makes on the stack are overwritten by `wipe_after()`.
-pub(crate) fn shake256_wiped(inputs: &[&[u8]], out: &mut [u8]) {
+// Form required by formal verification: `[&[u8]; 3]`, not `&[&[u8]]`
+pub(crate) fn shake256_wiped(inputs: [&[u8]; 3], out: &mut [u8]) {
     let mut core = Shake256Core::default();
     let mut buffer = Buffer::<Shake256Core>::default();
     for i in inputs {
@@ -367,7 +368,7 @@ pub(crate) fn expand_mask<const L: usize>(gamma1: i32, rho: &[u8; 64], mu: u16, 
         let n = mu + r; // This will perform overflow check in debug, which removes need for above assert
 
         // 4: v ← H(rho′, 32*c)    ▷ rho′ and v are secret (FIPS 204 §3.6.3)
-        shake256_wiped(&[rho, &n.to_le_bytes()], &mut v[..]);
+        shake256_wiped([rho, &n.to_le_bytes(), &[]], &mut v[..]);
 
         // 5: y[r] ← BitUnpack(v, γ_1 − 1, γ_1)
         bit_unpack(&v[0..32 * c], gamma1 - 1, gamma1, &mut y[r as usize]);
