@@ -187,7 +187,7 @@ theorem commit_hash {p : Params} (hp : p.Approved) {K L LD W1 SIG : Std.Usize} {
     (do
       let e ← encodings.w1_encode γ2 w (Array.to_slice tmp)
       let x ← hashing.h256_xof (Array.to_slice (Array.make 2#usize [Array.to_slice μ, Array.to_slice (Array.from_slice tmp e)]))
-      (read_in% ml_dsa.mu) x (Array.to_slice c0)) ⦃ r =>
+      (call_in% ml_dsa.mu DigestXofReader.read 2) x (Array.to_slice c0)) ⦃ r =>
       bytes (Array.from_slice c0 r.2).val = first p.lam4 (H (bytes μ.val ++ w1Encode p f)) ⦄ := by
   have hK := U.K
   apply WP.spec_bind (w1_encode_spec hp hK U.γ2 w (Array.to_slice tmp) (by simp [U.W1]) fun k hk n hn => by

@@ -10,6 +10,7 @@ the library models in `Models.lean` and `TypeModels.lean`.
 `f x = ok r` says that the call `f(x)` returns r: it does not panic, and it ends. If the Rust function returns a `Result` of its own, r is `.Ok v` or `.Err e`.
 `f x = fail e` says that it panics.
 `f x ⦃ r => P r ⦄` says that `f x` returns some r, and that P r holds. `f · y` is the function that takes x to `f x y`.
+`_root_.sha3` is the crate `sha3`. Without `_root_`, a module `sha3` of fips204 itself would come first, if there were one.
 -/
 @[expose] public section
 open Aeneas Aeneas.Std Result ControlFlow
@@ -24,16 +25,20 @@ def join (parts : Slice (Slice Std.U8)) : List ℕ := parts.val.flatMap fun s =>
 
 /-! ## Assumed: SHAKE
 
-The crate's three hash constructors and the readers they return behave as streams (`IsShake`). For secret data the crate calls the `sha3` crate at a
-lower level, so that it can wipe the buffers; `IsShakeWiped` says the same of those calls. -/
+This is about functions of other crates alone: `sha3`, and `digest`, `block-buffer` and `generic-array`, on which it is built. `IsShake` says that they
+behave as streams. For secret data fips204 calls `sha3` at a lower level, so that it can wipe the buffers; `IsShakeWiped` says the same of those calls. -/
 
 open Lean Elab Term Meta in
-/-- the `read` method that the translation of a function calls, without its last two arguments -/
-elab "read_in% " f:ident : term => do
-  let read := ``digest.core_api.xof_reader.XofReaderCoreWrapper.Insts.DigestXofReader.read
+/-- `call_in% f g k`: the call of an outside function named `… .g` in the translation of `f`, without its last k arguments; or, for a g of the form
+    `Trait.method`, that method of an implementation of the trait which `f` hands to another function. A function of this crate with such a name is refused:
+    nothing may be assumed about it. -/
+elab "call_in% " f:ident g:ident k:num : term => do
   let some v := (← getConstInfo (← realizeGlobalConstNoOverload f)).value? | throwError "no body"
-  let some e := v.find? fun e => e.isApp && e.isAppOfArity read 9 | throwError "no read"
-  return e.appFn!.appFn!
+  let find (g : Name) (v : Expr) := v.find? fun e => (e.getAppFn.constName?.map (g.isSuffixOf ·)).getD false
+  let handed ← (find g.getId.getPrefix v).bindM (m := MetaM) unfoldDefinition?
+  let some e := find g.getId v <|> handed.bind (find g.getId) | throwError "no call"
+  unless (← getConstInfo e.getAppFn.constName!) matches .axiomInfo _ do throwError "{e.getAppFn} has a body"
+  return e.stripArgsN k.getNat
 
 /-- `read` gives out the stream `S m`, in order. `At x m n`: the reader x has absorbed m and has given out n bytes. -/
 def Reads {X : Type} (read : X → Slice Std.U8 → Result (X × Slice Std.U8)) (S : List ℕ → ℕ → ℕ)
@@ -41,26 +46,25 @@ def Reads {X : Type} (read : X → Slice Std.U8 → Result (X × Slice Std.U8)) 
   ∀ x m n out, At x m n → read x out ⦃ r => At r.1 m (n + out.val.length) ∧
     bytes r.2.val = (List.range out.val.length).map fun i => S m (n + i) ⦄
 
-/-- Functions that make a reader for the stream `H m` of a message m in one or two lists of parts, and one for `G m`, with their `read`. The functions are
-    parameters here, so that `check/Assumptions.lean` can show that some functions meet this. -/
-structure Streams {X Y : Type} (one : Slice (Slice Std.U8) → Result X) (two : Slice (Slice Std.U8) → Slice (Slice Std.U8) → Result X)
-    (read : X → Slice Std.U8 → Result (X × Slice Std.U8)) (one' : Slice (Slice Std.U8) → Result Y)
-    (read' : Y → Slice Std.U8 → Result (Y × Slice Std.U8)) (H G : List ℕ → ℕ → ℕ) : Prop where
-  shake256 : ∃ At, (∀ parts, one parts ⦃ x => At x (join parts) 0 ⦄) ∧ (∀ v w, two v w ⦃ x => At x (join v ++ join w) 0 ⦄) ∧ Reads read H At
-  shake128 : ∃ At, (∀ parts, one' parts ⦃ x => At x (join parts) 0 ⦄) ∧ Reads read' G At
+/-- Hashing a message in pieces: a hasher from `start` absorbs them, and `finish` turns it into a reader. `Abs c m`: the hasher c has absorbed m. The functions
+    are parameters here, so that `check/Assumptions.lean` can show that some functions meet this. -/
+structure Stream {Hasher Reader : Type} (S : List ℕ → ℕ → ℕ) (start : Result Hasher) (absorb : Hasher → Slice Std.U8 → Result Hasher)
+    (finish : Hasher → Result Reader) (read : Reader → Slice Std.U8 → Result (Reader × Slice Std.U8))
+    (Abs : Hasher → List ℕ → Prop) (At : Reader → List ℕ → ℕ → Prop) : Prop where
+  start : start ⦃ c => Abs c [] ⦄
+  absorb : ∀ c m s, Abs c m → absorb c s ⦃ c => Abs c (m ++ bytes s.val) ⦄
+  finish : ∀ c m, Abs c m → finish c ⦃ x => At x m 0 ⦄
+  read : Reads read S At
 
-/-- **The assumption.** `H m` is the output stream of SHAKE256 on the bytes m, and `G m` that of SHAKE128. -/
-def IsShake (H G : List ℕ → ℕ → ℕ) : Prop := Streams hashing.h256_xof hashing.h256_xof_two (read_in% ml_dsa.mu) hashing.g128_xof
-  (read_in% hashing.rej_ntt_poly_loop.body) H G
-
-open Lean Elab Term Meta in
-/-- `call_in% f g k`: the call of an outside function named `… .g` in the translation of `f`, without its last k arguments. A function of this crate with
-    such a name is refused: nothing may be assumed about it. -/
-elab "call_in% " f:ident g:ident k:num : term => do
-  let some v := (← getConstInfo (← realizeGlobalConstNoOverload f)).value? | throwError "no body"
-  let some e := v.find? fun e => (e.getAppFn.constName?.map (g.getId.isSuffixOf ·)).getD false | throwError "no call"
-  unless (← getConstInfo e.getAppFn.constName!) matches .axiomInfo _ do throwError "{e.getAppFn} has a body"
-  return e.stripArgsN k.getNat
+/-- **The assumption**: `default`, `update`, `finalize_xof` and `read` of `Shake256` and `Shake128` (in Rust, `Shake256` is `CoreWrapper<Shake256Core>`) give
+    out the streams of SHAKE. `H m` is that of SHAKE256 on the bytes m, and `G m` that of SHAKE128. -/
+def IsShake (H G : List ℕ → ℕ → ℕ) : Prop :=
+  (∃ Abs At, Stream (Hasher := _root_.digest.core_api.wrapper.CoreWrapper _root_.sha3.Shake256Core ..) H
+    (call_in% hashing.h256_xof CoreDefaultDefault.default 0) (call_in% hashing.h256_xof DigestUpdate.update 0)
+    (call_in% hashing.h256_xof finalize_xof 1) (call_in% ml_dsa.mu DigestXofReader.read 2) Abs At) ∧
+  (∃ Abs At, Stream (Hasher := _root_.digest.core_api.wrapper.CoreWrapper _root_.sha3.Shake128Core ..) G
+    (call_in% hashing.g128_xof CoreDefaultDefault.default 0) (call_in% hashing.g128_xof DigestUpdate.update 0)
+    (call_in% hashing.g128_xof finalize_xof 1) (call_in% hashing.rej_ntt_poly_loop.body DigestXofReader.read 2) Abs At)
 
 /-- SHAKE256 one block at a time. `Abs c b m`: core c and buffer b have absorbed m. `At x m n`: the reader x has absorbed
     m and has given out n bytes. A block is 136 bytes. -/
@@ -147,7 +151,7 @@ structure Draws {T R : Type} (valid : Prop) (I : rand_core.CryptoRngCore R) (ran
 /-- The random number generator of the operating system: `OsRng` of the crate `rand_core`. Nothing is known about it. fips204 calls only its
     `try_fill_bytes`, so only that is in the translation; the other methods are filled in from fips204's own `SystemRng`, where they panic. -/
 noncomputable abbrev Os : rand_core.CryptoRngCore rand_core.os.OsRng := rand_core.CryptoRngCore.Blanket {}
-  { traits.SystemRng.Insts.Rand_coreRngCore with try_fill_bytes := rand_core.os.OsRng.Insts.Rand_coreRngCore.try_fill_bytes }
+  { traits.SystemRng.Insts.Rand_coreRngCore with try_fill_bytes := _root_.rand_core.os.OsRng.Insts.Rand_coreRngCore.try_fill_bytes }
 
 /-- **What is proved** of the methods of `Signer` that sign, for the object `key` of the private key `sk` -/
 structure Signs (p : Params) (H G : List ℕ → ℕ → ℕ) (sk : List ℕ) {K L SIG : Std.Usize}

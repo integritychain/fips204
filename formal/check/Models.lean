@@ -53,6 +53,8 @@ def each {I X : Type} (next : I → Result (Option X × I × (I → Option X →
 #guard is (core.result.Result.is_err (.Err 5#i32 : core.result.Result Std.I32 Std.I32)) (ok true)
 #guard is (core.result.Result.is_err (.Ok 5#i32 : core.result.Result Std.I32 Std.I32)) (ok false)
 #guard is (do let a ← core.array.from_ref 5#i32; ok a.val) (ok [5#i32])
+#guard is (do let s ← Slice.Insts.CoreConvertAsRefSlice.as_ref (list [5#i32, 7#i32]); ok s.val) (ok [5#i32, 7#i32])
+#guard is (do let s ← Shared0T.Insts.CoreConvertAsRef.as_ref (Slice.Insts.CoreConvertAsRefSlice Std.I32) (list [5#i32, 7#i32]); ok s.val) (ok [5#i32, 7#i32])
 -- `core::array::from_mut(&mut x)[0] = 7`
 #guard is (do let (a, back) ← core.array.from_mut 5#i32; let a ← Array.update a 0#usize 7#i32; ok (back a)) (ok 7#i32)
 

@@ -11,9 +11,9 @@ example : ∀ f ∈ Spec.preHash, ∀ digest : List ℕ, digest.length = f.2 →
       Spec.preHash.lookup f.1 = some f.2 := by revert f; decide +kernel
   exact fun digest hd => ⟨h.1, by omega, by rw [h.2.2]; exact hd⟩
 
--- the claim assumes nothing but `IsShake` and `IsShakeWiped`, and these say no more than `Streams` and `Blocks`
+-- the claim assumes nothing but `IsShake` and `IsShakeWiped`, and these say no more than `Stream` and `Blocks`
 example := (Iff.rfl : Claim ↔ Constants ∧ ∀ H G, IsShake H G → IsShakeWiped H → ModuleCorrect _ H G _ ∧ ModuleCorrect _ H G _ ∧ ModuleCorrect _ H G _)
-example := (Iff.rfl : IsShake H G ↔ Streams _ _ _ _ _ H G)
+example := (Iff.rfl : IsShake H G ↔ (∃ Abs At, Stream H _ _ _ _ Abs At) ∧ ∃ Abs At, Stream G _ _ _ _ Abs At)
 example := (Iff.rfl : IsShakeWiped H ↔ ∃ Abs At, Blocks H _ _ _ _ _ _ _ _ Abs At)
 
 /-- `o`, filled with the bytes f 0, f 1, … -/
@@ -27,11 +27,13 @@ theorem fill_bytes (o : Slice Std.U8) {f : ℕ → ℕ} (hf : ∀ i, f i < 256) 
 noncomputable def next (S : List ℕ → ℕ → ℕ) (x : List ℕ × ℕ) (o : Slice Std.U8) : (List ℕ × ℕ) × Slice Std.U8 :=
   ((x.1, x.2 + o.val.length), fill o fun i => S x.1 (x.2 + i))
 
-example (hH : ∀ m i, H m i < 256) (hG : ∀ m i, G m i < 256) : Streams (fun p => ok (join p, 0)) (fun v w => ok (join v ++ join w, 0))
-    (fun x o => ok (next H x o)) (fun p => ok (join p, 0)) (fun x o => ok (next G x o)) H G := by
-  have reads {S : List ℕ → ℕ → ℕ} (hS : ∀ m i, S m i < 256) : Reads (fun x o => ok (next S x o)) S fun x m n => x = (m, n) := by
-    rintro x m n o rfl; exact (WP.spec_ok _).mpr ⟨rfl, fill_bytes o fun _ => hS _ _⟩
-  exact ⟨⟨_, fun _ => (WP.spec_ok _).mpr rfl, fun _ _ => (WP.spec_ok _).mpr rfl, reads hH⟩, _, fun _ => (WP.spec_ok _).mpr rfl, reads hG⟩
+/-- the hasher keeps the message -/
+example (hH : ∀ m i, H m i < 256) : Stream H (ok []) (fun c s => ok (c ++ bytes s.val)) (fun c => ok (c, 0)) (fun x o => ok (next H x o))
+    (fun c m => c = m) fun x m n => x = (m, n) where
+  start := (WP.spec_ok _).mpr rfl
+  absorb := by rintro c m s rfl; exact (WP.spec_ok _).mpr rfl
+  finish := by rintro c m rfl; exact (WP.spec_ok _).mpr rfl
+  read := by rintro x m n o rfl; exact (WP.spec_ok _).mpr ⟨rfl, fill_bytes o fun _ => hH _ _⟩
 
 /-- the core keeps the message, the buffer nothing; a block is its bytes -/
 example (hH : ∀ m i, H m i < 256) (block : Slice Std.U8) (hb : block.val.length = 136) :

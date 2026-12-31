@@ -1,14 +1,13 @@
-use fips204::traits::{KeyGen, Signer, Verifier};
-
 #[cfg(feature = "ml-dsa-44")]
 use fips204::ml_dsa_44;
 
 #[cfg(feature = "ml-dsa-44")]
-use fips204::traits::SerDes;
+use fips204::traits::{KeyGen, SerDes, Signer, Verifier};
 
 #[cfg(all(feature = "ml-dsa-44", feature = "default-rng"))]
 use rand_core::RngCore;
 
+#[cfg(feature = "ml-dsa-44")]
 use rand_chacha::rand_core::SeedableRng;
 
 // cargo flamegraph --test integration

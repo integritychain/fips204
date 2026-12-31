@@ -55,6 +55,11 @@ def core.array.from_ref {T : Type _} (x : T) : Result (Array T 1#usize) := ok (A
 def core.array.from_mut {T : Type _} (x : T) : Result (Array T 1#usize × (Array T 1#usize → T)) :=
   ok (Array.make 1#usize [x], fun a => a.val.getD 0 x)
 
+/-- a slice is its own `as_ref`, and a borrow has that of what it borrows -/
+def Slice.Insts.CoreConvertAsRefSlice.as_ref {T : Type _} (s : Slice T) : Result (Slice T) := ok s
+
+def Shared0T.Insts.CoreConvertAsRef.as_ref {T : Type _} {U : Type _} (inst : core.convert.AsRef T U) (x : T) : Result U := inst.as_ref x
+
 /-! ## Iterators -/
 
 /-- `for x in s`, for `s: &mut [T]`: `s.iter_mut()` -/

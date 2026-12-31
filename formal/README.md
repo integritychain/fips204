@@ -22,31 +22,31 @@ Once, before the first run, `tools/setup.sh` downloads the tools for Linux x86-6
 them and they take approximately 13 GB, and one Rust nightly toolchain into rustup.
 
 ~~~
-December 30, 2026
+December 31, 2026
 13th Gen Intel® Core™ i7-13700K × 24  Circa 2022  Aeneas nightly-2026.12.24-e70d34e  Charon 0.1.343  Lean 4.36.0  Rust 1.85.1  fips204 v0.6.0
 
 $ cd formal  # this directory
 $ git rev-parse HEAD:src  # The code in question
-28ce0158b46ec48feeed7e422c86b13ae25504d7
+24540d742823e8e96a58b2fbeef1556ae2ca8d74
 $ time ./check.sh  # Does the proof hold for it?
 1. The crate is translated to Lean; for 64-bit Arm, with Linux and with macOS, that gives the same text; every cfg in src/ is a known one
 2. Lean accepts the proof; what it assumes can be met; what it claims leaves no choice; the library models pass their tests, and each has one
 3. The theorem says what Claim.lean says; that leaves out nothing public; nothing is left open
    92 public items are in the claim or under "Not shown"
-   5938 declarations rest on the axioms of Lean and 121 items without a body
+   6047 declarations rest on the axioms of Lean and 127 items without a body
 4. A second kernel accepts the proof too, with all that it uses, down to Lean's own library
 5. Spec.lean gives the results of test vectors of NIST and Wycheproof, and rounds every number below q as in C2SP's test
    478 tests agree
    rounding: 8380417 results have the hash of C2SP
 6. The translated copy of the crate passes its own tests, and those of what the proof assumes: check/models.rs, check/shake.rs
    97 pass, 1 ignored
-The proof holds for src/ with the git tree 28ce0158b46ec48feeed7e422c86b13ae25504d7.
+The proof holds for src/ with the git tree 24540d742823e8e96a58b2fbeef1556ae2ca8d74.
 
-real	5m52.842s
-user	38m19.098s
-sys	1m14.328s
+real	6m47.962s
+user	44m25.974s
+sys	1m26.836s
 
-$ time check/selftest.sh  # Would check.sh notice a mistake? It runs check.sh once more, and then plants 90 mistakes
+$ time check/selftest.sh  # Would check.sh notice a mistake? It runs check.sh once more, and then plants 91 mistakes
 ...
 Refused, as it should be:
    a line of the crate that only Arm has
@@ -71,6 +71,7 @@ Refused, as it should be:
    64 small mistakes in Spec.lean
    a library model that Rust does not agree with
    a hash function that keeps a length in 32 bits
+   the message is left out of its hash
    signing gives up after 820 rounds
    verifying accepts a z at its bound
    loading checks s2 twice, and s1 never
@@ -78,9 +79,9 @@ Refused, as it should be:
    a translation that has changed since step 1
 check.sh can say no.
 
-real	11m0.251s
-user	65m7.605s
-sys	5m32.084s
+real	12m9.761s
+user	73m6.181s
+sys	5m44.541s
 ~~~
 
 - The proof holds for the code that the last line of `check.sh` names by its git tree. If `git rev-parse HEAD:src` gives another one today, the code has
@@ -88,7 +89,7 @@ sys	5m32.084s
   `src/` alone.
 - Each numbered line is a question. The script stops at the first one that is answered with no, so then the last of these lines is the one that failed.
 - The proof knows nothing about the "items without a body", except what `Claim.lean` assumes about SHAKE. They are types and functions of other crates, such
-  as `sha3`, and of Rust's library, and four functions of this crate: `h256_xof`, `h256_xof_two`, `g128_xof` and `wipe_registers`.
+  as `sha3`, and of Rust's library, and one function of this crate, `wipe_registers`.
 - The ignored test is an endless loop, to be started by hand.
 
 ## What we believe this shows
@@ -110,7 +111,7 @@ right too.
 - **Verifying.** `true` exactly when Algorithm 3 or 5 accepts.
 - **Together.** The public key accepts every signature that its private key makes.
 - **Where.** On `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` and `aarch64-apple-darwin` (macOS): the crate translates to the same text for these
-  three targets. `check.sh` runs its tests on the first only. Five more gave the same text on 30 December 2026, but `check.sh` does not ask that: Windows,
+  three targets. `check.sh` runs its tests on the first only. Five more gave the same text on 31 December 2026, but `check.sh` does not ask that: Windows,
   macOS and Linux with musl on x86-64, 64-bit RISC-V, and big-endian 64-bit PowerPC. So did Linux on 32-bit x86 and Arm (`i686`, `armv7`), but the proof is
   not about them: one library model is right for 64 bits only.
 
@@ -153,7 +154,7 @@ A theorem can be true and say little. Against that:
   the 100 keys and signatures of C2SP for each parameter set. The crate passes the vectors of NIST and Wycheproof as well.
 - **The parts fit together.** That the public key accepts every signature of its private key follows from the rest of the claim, with facts about the
   standard only.
-- **Mistakes are noticed.** `check/selftest.sh` plants 26, in the code, the claim, the proof, the library models and the tests, and each is refused; and 64
+- **Mistakes are noticed.** `check/selftest.sh` plants 27, in the code, the claim, the proof, the library models and the tests, and each is refused; and 64
   in `Spec.lean` or its faster form, and each spoils a test. On 29 December 2026, for an earlier version of the proof, 1,564 small changes were tried in
   `src/`, one at a time. Lean refused 1,415, but it refuses harmless changes too. What counts are the other 149, and an AI agent judged each: it changes no
   result, or only an assertion, or something that stands under "Not shown" or is assumed. The program for that is not in the repository.
@@ -165,9 +166,9 @@ A theorem can be true and say little. Against that:
 1. `Fips204/Spec.lean` (500 lines): is it FIPS 204? It is no transcription: its head says which algorithms have another form there, and what it takes from
    NIST's list. No test settles the limit of 821 rounds, and the crate's own rules, in the last section. In the pre-hash functions, only our own tests ask
    that a context has at most 255 bytes. Where the tests say little about Algorithms 11 and 21, `check/SpecVectors.lean` has a proof.
-2. `Fips204/Claim.lean` (300 lines): what is assumed about SHAKE, and what is proved. The assumptions include three short functions of this crate that call
-   `sha3`: `h256_xof`, `h256_xof_two` and `g128_xof` in `src/hashing.rs`; and, for secret input, the calls that hash one block at a time.
-   `check/shake.rs` compares all of them with a second SHAKE, in pieces of many sizes, and hashes a message of more than 4 GiB.
+2. `Fips204/Claim.lean` (300 lines): what is assumed about SHAKE, and what is proved. Nothing is assumed about a function of this crate, only about those of
+   `sha3` that it calls: `default`, `update`, `finalize_xof` and `read` of `Shake128` and `Shake256`, and, for secret input, those that hash one block at a
+   time. `check/shake.rs` compares them with a second SHAKE, in pieces of many sizes, and hashes a message of more than 4 GiB.
 3. `Fips204/Models.lean` and `TypeModels.lean` (300 lines): do these functions of Rust's library and of other crates do what their documentation says?
 4. `translate/` (250 lines): how the Rust source becomes Lean. Aeneas cannot translate `dyn`, so three rules make the functions that use it generic, in a
    copy of the crate. That this changes no result is not proved; the copy passes the same tests as the crate. `consts.py` and `port.py` change what the
@@ -193,10 +194,10 @@ compiles.
   mainly with two versions of Rust: 1.85, the oldest that the crate supports, and the latest stable one.
 - **It is silent about attacks that need no mistake in the code:** timing, power, faults, secrets left in memory. For timing there are `../dudect` and the
   CI job `ct_guard`, for memory `../tests/wipe.rs`. These are tests, not proofs.
-- **The code has given way to the tools.** In 20 places `src/` has the form that they need, not the one that a Rust programmer would write first. A comment
+- **The code has given way to the tools.** In 21 places `src/` has the form that they need, not the one that a Rust programmer would write first. A comment
   marks each: `Form required by formal verification`.
 - **It found no bug.** The crate was well tested before.
-- **It is heavy, and it can go stale.** It takes 13 GB of tools, and 9,700 lines of Lean for 5,200 lines of Rust, comments included. No CI job runs it.
+- **It is heavy, and it can go stale.** It takes 13 GB of tools, and 9,800 lines of Lean for 5,200 lines of Rust, comments included. No CI job runs it.
   Whoever changes `src/` has to repair the proof as well, or to say that it no longer holds.
 
 ## Who meets the rules that the standard states in words
@@ -245,9 +246,9 @@ They come from the owner of the crate.
 of disk and 8 GB of memory. A second clone needs copies of `.tools` and `.lake/packages`, not links: a build writes there. All commands run in this folder:
 
 ```bash
-./check.sh                               # the whole question: does the proof hold for this code? 6 minutes; on two threads 17. Change nothing here meanwhile
-./check.sh all                           # the same, with more test vectors: 10 minutes
-check/selftest.sh                        # ./check.sh, and then: does it refuse what is wrong? 11 minutes; with "all", for a release, 16
+./check.sh                               # the whole question: does the proof hold for this code? 7 minutes; on two threads 17. Change nothing here meanwhile
+./check.sh all                           # the same, with more test vectors: 12 minutes
+check/selftest.sh                        # ./check.sh, and then: does it refuse what is wrong? 12 minutes; with "all", for a release, 17
 translate/translate.sh                   # only translate the crate, to Fips204/Rust: 1 minute, 2 GB of memory. What cargo prints does not matter
 TREE=T translate/translate.sh /tmp/old   # translate the git tree T, or a folder, in place of src/, to /tmp/old, for:
 tools/changed.py /tmp/old                # which definitions are different now? With a part of a name after it: how do they differ?
@@ -359,9 +360,9 @@ Take the tree T that the example run names: `src/` as it was proved.
 
 1. **Read the change:** `git diff T HEAD:src`, and `git diff HEAD -- ../src` for what is not committed: the scripts take the files as they are. Sort it:
    comments; constants; code moved or renamed; changed code; new functions. Some changes do not show in the translation, so look for them here: in
-   `h256_xof`, `h256_xof_two`, `g128_xof` and `wipe_registers`, which have no body there; in `clone_from`, `==` and debug printing of keys, which it leaves
-   out; in a `debug_assert!` or a `const` assertion; in code behind a `cfg` that is off with the default features on the three targets of `check.sh`; and in
-   a destructor (`impl Drop`), which may only wipe: the translation does not say that a value is dropped.
+   `wipe_registers`, which has no body there; in `clone_from`, `==` and debug printing of keys, which it leaves out; in a `debug_assert!` or a `const`
+   assertion; in code behind a `cfg` that is off with the default features on the three targets of `check.sh`; and in a destructor (`impl Drop`), which may
+   only wipe: the translation does not say that a value is dropped.
 2. **Translate** the old code, `TREE=T translate/translate.sh /tmp/old`, and the new, `translate/translate.sh`. Compile the new at once,
    `lake build Fips204.Rust.Funs`: some output does not type-check, though Aeneas does not complain. If one of the two stops, find out what is refused
    ([What Aeneas refuses](#what-aeneas-refuses)), and propose the remedy for `src/` (rule 1), with the comment `Form required by formal verification: …`.
@@ -402,7 +403,7 @@ fn add_q(x: i32) -> i32 { x.wrapping_add(neg_mask(x) & Q) }
 Steps 1 to 3, with the output that matters:
 
 ~~~
-$ TREE=28ce0158b46e translate/translate.sh /tmp/old  # the code that was proved
+$ TREE=24540d742823 translate/translate.sh /tmp/old  # the code that was proved
 $ translate/translate.sh                             # and the code as it is now
 $ tools/changed.py /tmp/old
 == Funs: 1 new
@@ -448,7 +449,7 @@ When Aeneas translates the source and only the types in its Lean are wrong, mend
 | You see | Cause | Write |
 |---|---|---|
 | `Unreachable`, `Could not match the contexts` at a loop | an array is used again after `iter_mut().zip(…)`, or a `&[&[u8]]` was used before the loop | `iter_mut().enumerate()` and an index; `[&[u8]; N]` by value |
-| `Nested borrows are not supported yet` | a loop over a slice of slices | the same |
+| `Nested borrows are not supported yet` | a loop over a slice of slices | the same; or, if only the caller knows the length, a helper that takes `&[impl AsRef<[u8]>]`, as `absorb` in `hashing.rs` |
 | `Joining region abstractions containing shared loans…`, `Found a case of unsupported nested borrows` | a slice that was taken out of an array of slices, in or after a loop | each slice as an argument of its own: `for i in [x, y]` |
 | `Breaks to outer loops…`, `Continue to outer loops…` | `return` or a check in a loop inside or just after another | `break` and a check after the loop, or a flag |
 | `Can't end abstraction … non-endable` | a closure returns a borrow of its argument, as in `flat_map` | a loop over the outer items, and one over the inner ones |
@@ -526,7 +527,7 @@ operations: `.lake/packages/aeneas/backends/lean/Aeneas/Std/Scalar/`.
 | `omega` has a "counterexample" to something true | two quotients, or a number behind a definition; a `?m` in it: it stands in an argument whose numbers are not known yet | linear bounds, split by hand; constants as notations; name the argument, `(z := z)` |
 | a `refine` with a loop rule takes 10 s or times out | an argument was elaborated too early | give it only the invariant, with the type of the state, `fun k (p : Poly × Std.I32) => …`, and `?_` for the rest; `apply` instead of `refine` |
 | timeout at `isDefEq` or `whnf`, at a call | two calls differ in an argument, and Lean unfolds both | `attribute [local irreducible] f`, or a higher limit; then the wrong argument shows |
-| goals fill pages, or a whole theorem times out at its first line | hash calls and reader types | `generalize` them first (`read_in%`, `call_in%`) |
+| goals fill pages, or a whole theorem times out at its first line | hash calls and reader types | `generalize` them first (`call_in%`) |
 | `cases h` fails for `h : ok a = ok b`; `rfl` fails on a function with a `do` | `Result` does not reduce here | `Result.ok_injective h`; `bind_ok x _`, or `simp [f]` |
 | two equal `match`es differ: "not exposed", or "did not find an occurrence of the pattern" | the module system | a named predicate, or a disjunction, instead of a `match` in a statement; for something of a library `import all` its module |
 | `decide` fails at `I32.min`, `I32.size` | they are irreducible | `simp [I32.size, I32.numBits]`, or `scalar_tac` |

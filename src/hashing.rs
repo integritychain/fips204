@@ -14,14 +14,21 @@ use zeroize::{Zeroize, Zeroizing};
 const _: () = assert!(needs_drop::<Shake256Core>() && needs_drop::<Shake256ReaderCore>());
 
 
+/// Absorbs each slice of `v` into `hasher`, in order.
+// Form required by formal verification: `impl AsRef<[u8]>`, not `&[u8]`
+fn absorb(hasher: &mut impl Update, v: &[impl AsRef<[u8]>]) {
+    for b in v {
+        hasher.update(b.as_ref());
+    }
+}
+
+
 /// # Function `H(str,ℓ)` of section 3.7 item 1 at bottom of page 14.
 /// Takes a reference to a list of byte-slice references and runs them through Shake256.
 /// Returns a xof reader for extracting extendable output.
 pub(crate) fn h256_xof(v: &[&[u8]]) -> impl XofReader {
     let mut hasher = Shake256::default();
-    for b in v {
-        hasher.update(b);
-    }
+    absorb(&mut hasher, v);
     hasher.finalize_xof()
 }
 
@@ -30,9 +37,8 @@ pub(crate) fn h256_xof(v: &[&[u8]]) -> impl XofReader {
 /// message representative, where the message may be given in parts.
 pub(crate) fn h256_xof_two(v: &[&[u8]], w: &[&[u8]]) -> impl XofReader {
     let mut hasher = Shake256::default();
-    for b in v.iter().chain(w) {
-        hasher.update(b);
-    }
+    absorb(&mut hasher, v);
+    absorb(&mut hasher, w);
     hasher.finalize_xof()
 }
 
@@ -65,9 +71,7 @@ pub(crate) fn shake256_wiped(inputs: [&[u8]; 3], out: &mut [u8]) {
 /// Returns a xof reader for extracting extendable output.
 pub(crate) fn g128_xof(v: &[&[u8]]) -> impl XofReader {
     let mut hasher = Shake128::default();
-    for b in v {
-        hasher.update(b);
-    }
+    absorb(&mut hasher, v);
     hasher.finalize_xof()
 }
 

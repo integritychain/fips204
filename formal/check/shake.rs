@@ -1,9 +1,9 @@
-// What Claim.lean assumes about SHAKE, tested: the three functions of src/hashing.rs that the proof does not look into, and what `shake256_wiped` calls of the
-// crate sha3, give what FIPS 202 says, whatever the pieces in which the input comes and the output is read. check.sh runs this file as a module of its copy of
-// the crate.
+// What Claim.lean assumes about SHAKE, tested: `Shake256` and `Shake128` of the crate sha3, and what `shake256_wiped` calls of it, give what FIPS 202 says,
+// whatever the pieces in which the input comes and the output is read. check.sh runs this file as a module of its copy of the crate.
 extern crate std;
-use super::hashing::{g128_xof, h256_xof, h256_xof_two, shake256_wiped};
-use sha3::digest::XofReader;
+use super::hashing::shake256_wiped;
+use sha3::digest::{ExtendableOutput, Update, XofReader};
+use sha3::{Shake128, Shake256};
 use std::{vec, vec::Vec};
 
 /// Keccak-f[1600]; lane (x, y) is a[x][y]
@@ -43,12 +43,14 @@ fn shake(rate: usize, m: &[u8], n: usize) -> Vec<u8> {
     out.truncate(n);
     out
 }
-/// the first n bytes of a stream, read in pieces of many sizes
-fn read(mut r: impl XofReader, n: usize, mut size: usize) -> Vec<u8> {
-    let (mut out, mut at) = (vec![0; n], 0);
+/// the first n bytes for a message in parts, read in pieces of many sizes
+fn stream<D: Default + Update + ExtendableOutput>(parts: &[&[u8]], n: usize, mut size: usize) -> Vec<u8> {
+    let mut hasher = D::default();
+    for part in parts { hasher.update(part) }
+    let (mut reader, mut out, mut at) = (hasher.finalize_xof(), vec![0; n], 0);
     while at < n {
         let end = n.min(at + size);
-        r.read(&mut out[at..end]);
+        reader.read(&mut out[at..end]);
         (at, size) = (end, (size * 7 + 3) % 300);
     }
     out
@@ -66,10 +68,9 @@ fn pieces() {
             let n = (len * 31 + cut) % 500 + if len % 3 == 0 { 640 } else { 0 };
             let size = 1 + (len + cut) % 290;
             let (h, g) = (shake(136, all, n), shake(168, all, n));
-            assert!(read(h256_xof(&many), n, size) == h && read(h256_xof(&parts), n, size) == h);
-            assert!(read(h256_xof_two(&parts[..1], &parts[1..]), n, size) == h);
-            assert!(read(h256_xof_two(&[], &many), n, size) == h && read(h256_xof_two(&many, &[]), n, size) == h);
-            assert!(read(g128_xof(&many), n, size) == g && read(g128_xof(&parts), n, size) == g);
+            for parts in [&parts[..], &many] {
+                assert!(stream::<Shake256>(parts, n, size) == h && stream::<Shake128>(parts, n, size) == g);
+            }
             let mut out = vec![0; n];
             shake256_wiped(parts, &mut out);
             assert!(out == h);
@@ -82,5 +83,5 @@ fn pieces() {
 #[test]
 fn long_message() {
     let m = vec![0; (1 << 32) + 10];
-    assert!(read(h256_xof_two(&[], &[&m]), 8, 8) == [0xe8, 0x5b, 0x19, 0x48, 0xf9, 0x13, 0x57, 0xd1]);
+    assert!(stream::<Shake256>(&[&m], 8, 8) == [0xe8, 0x5b, 0x19, 0x48, 0xf9, 0x13, 0x57, 0xd1]);
 }

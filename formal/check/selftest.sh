@@ -1,6 +1,6 @@
 #!/bin/bash
 # selftest.sh [all]: would check.sh notice? It runs check.sh, which has to pass, and then asks the same about things that are wrong. Each has to be refused,
-# for the right reason. After an update of a tool; for a release, with "all". 11 minutes on 24 threads. What it writes here, git ignores; at the end all is as
+# for the right reason. After an update of a tool; for a release, with "all". 12 minutes on 24 threads. What it writes here, git ignores; at the end all is as
 # before.
 set -e; . "$(dirname "$0")/../check.sh"
 code=Fips204/Rust/Funs.lean; planted=Fips204/Rust/Planted; library=.lake/packages/plausible
@@ -72,9 +72,10 @@ refused "a test of rounding without the last number" "not the hash of C2SP" pyth
 python3 -I check/spec_changes.py "$w/vectors"
 sed -i 's/== 255/== 254/' "$w/crate/tests/models.rs"
 refused "a library model that Rust does not agree with" "test numbers ... FAILED" tests --test models
-sed -i 's/hasher.update(b);/hasher.update(\&b[..b.len() \& 0xffff_ffff]);/' "$w/crate/src/hashing.rs"
+sed -i 's/hasher.update(part)/hasher.update(\&part[..part.len() \& 0xffff_ffff])/' "$w/crate/src/shake.rs"   # as if sha3 did that
 refused "a hash function that keeps a length in 32 bits" "test shake::long_message ... FAILED" tests --lib shake
 
+mistake Fips204/Lib "the message is left out of its hash" "hasher1 w" "hasher1 v"
 mistake Fips204/Code "signing gives up after 820 rounds" "821#usize" "820#usize"
 mistake Fips204/Code "verifying accepts a z at its bound" "if i < i1
     then ok right" "if i <= i1

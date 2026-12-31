@@ -71,6 +71,9 @@ The Rust [Documentation][docs-link] lives under each **Module** corresponding to
   * Processors that multiply in a time that depends on the operands. On Cortex-M3 (`thumbv7m`),
     ARM7TDMI, ARM920T, the `powerpc` cores 603e, 750 and 7400, and 32-bit RISC-V without the M
     extension, the operations on a private key are not constant-time.
+  * Speculative execution. A processor can read a place on the stack before the latest write to it
+    has arrived (speculative store bypass), and go on for a moment with what an earlier step of the
+    call left there. That can be secret, and it can change the time of a step by nanoseconds.
   * Builds with debug assertions, whose range checks branch on the values they check.
   * Verification, which uses only public data, and a random generator that you pass in.
 * Physical attacks are out of scope: the crate has no countermeasures against power or

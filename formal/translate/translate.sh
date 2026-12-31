@@ -30,8 +30,8 @@ flags=(--preset=aeneas --no-dedup-serialized-ast --rustc-arg=-Cdebug-assertions=
 if [ -n "$ONLY" ]; then flags+=(--start-from "$ONLY" --start-from fips204::types::R0)   # R0 for consts.py, which needs a repeat to copy
 else flags+=(--start-from-pub)
   for t in KeyGen SerDes Signer Verifier; do flags+=(--start-from "{impl fips204::traits::$t for _}"); done; fi
-# without a body: the three functions that make a reader for SHAKE, and one that only wipes registers
-for f in hashing::h256_xof hashing::h256_xof_two hashing::g128_xof helpers::wipe_registers; do flags+=(--opaque "fips204::$f"); done
+# without a body: a function that only wipes registers
+flags+=(--opaque fips204::helpers::wipe_registers)
 # not at all: comparing and printing public keys, and clone_from (a closure that writes to what it holds)
 flags+=(--exclude "{impl core::cmp::PartialEq<_> for fips204::types::PublicKey<_, _>}" --exclude "{impl core::fmt::Debug for fips204::types::PublicKey<_, _>}"
   --exclude "{impl core::clone::Clone for fips204::types::PrivateKey<_, _>}::clone_from")

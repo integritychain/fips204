@@ -17,7 +17,7 @@ theorem mu_spec (hS : IsShake H G) (head tail : Slice (Slice Std.U8)) :
     ml_dsa.mu head tail ⦃ r => bytes r.val = first 64 (H (join head ++ join tail)) ⦄ := by
   obtain ⟨At, -, h1, h2⟩ := hS.shake256
   unfold ml_dsa.mu
-  generalize (read_in% ml_dsa.mu) = read at h2 ⊢
+  generalize (call_in% ml_dsa.mu DigestXofReader.read 2) = read at h2 ⊢
   simp only [lift, bind_ok, uncurry_apply_pair, Array.to_slice_mut]
   apply WP.spec_bind (h1 head tail)
   intro x hx

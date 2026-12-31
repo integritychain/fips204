@@ -65,7 +65,7 @@ theorem sample_in_ball_sim (hS : IsShake H G) {τ : ℕ} (tau : Std.I32) (rho : 
   obtain ⟨At, hstart, -, hread⟩ := hS.shake256
   unfold hashing.sample_in_ball hashing.sample_in_ball_loop0 hashing.sample_in_ball_loop0.body
     hashing.sample_in_ball_loop0_loop0 hashing.sample_in_ball_loop0_loop0.body SampleInBall
-  generalize (read_in% ml_dsa.mu) = read at hread ⊢
+  generalize (call_in% ml_dsa.mu DigestXofReader.read 2) = read at hread ⊢
   obtain ⟨u, hu, e⟩ := to_usize tau (by omega)
   have hu : u.val = τ := by omega
   rw [e]
@@ -219,7 +219,7 @@ theorem rej_ntt_poly_sim (hS : IsShake H G) (rhos : Std.Array (Slice Std.U8) 3#u
     (a0 : Poly) : Sim (fun r a => co r = a) (hashing.rej_ntt_poly false rhos a0) (RejNTTPoly (G m)) := by
   obtain ⟨At, hstart, hread⟩ := hS.shake128
   unfold hashing.rej_ntt_poly hashing.rej_ntt_poly_loop hashing.rej_ntt_poly_loop.body RejNTTPoly
-  generalize (read_in% hashing.rej_ntt_poly_loop.body) = read at hread ⊢
+  generalize (call_in% hashing.rej_ntt_poly_loop.body DigestXofReader.read 2) = read at hread ⊢
   simp only [lift, bind_ok, Array.to_slice_mut, uncurry_apply_pair]
   refine Sim.step (hstart _) fun x0 hx0 => ?_
   rw [hm] at hx0

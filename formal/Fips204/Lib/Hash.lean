@@ -3,7 +3,8 @@ public import Fips204.Lib.Data
 /-!
 # Using the assumptions about SHAKE
 
-`IsShake`, from `Claim.lean`, for reading into an array, and `IsShakeWiped` for what the functions that hash secret data have in common.
+`IsShake`, from `Claim.lean`, for the functions of the crate that make a reader, and for reading into an array; and `IsShakeWiped` for what the functions
+that hash secret data have in common.
 -/
 @[expose] public section
 open Aeneas Aeneas.Std Result ControlFlow
@@ -35,11 +36,43 @@ theorem byte_of {N : Std.Usize} {a : Std.Array Std.U8 N} {f : ℕ → ℕ} (h : 
   rw [getElem!_pos _ _ (by simpa using hi)]
   simpa [hi] using this
 
+/-! ## The functions that make a reader -/
+
+instance : Inhabited (Slice Std.U8) := ⟨Slice.new _⟩
+
+/-- **absorb** gives the parts to the hasher, one after the other. `Abs c m`: the hasher c has absorbed m. -/
+theorem absorb_spec {Hasher : Type} {U : digest.Update Hasher} {Abs : Hasher → List ℕ → Prop}
+    (hU : ∀ c m s, Abs c m → U.update c s ⦃ c => Abs c (m ++ bytes s.val) ⦄) {c : Hasher} {m : List ℕ} (h : Abs c m) (parts : Slice (Slice Std.U8)) :
+    hashing.absorb U (Shared0T.Insts.CoreConvertAsRef (Slice.Insts.CoreConvertAsRefSlice Std.U8)) c parts ⦃ c => Abs c (m ++ join parts) ⦄ := by
+  unfold hashing.absorb hashing.absorb_loop
+  refine via (v := ⟨parts, 0⟩) rfl (for_slice (fun k c => Abs c (m ++ (parts.val.take k).flatMap fun s => bytes s.val)) (by simpa using h)
+    (fun k c hk h => ?_) fun c h => ?_) <;> simp only [hashing.absorb_loop.body]
+  · rw [slice_next _ _ hk, bind_ok]
+    refine via (v := parts.val[k]!) rfl (WP.spec_bind (hU c _ _ h) fun c h => (WP.spec_ok _).mpr ⟨rfl, ?_⟩)
+    rw [List.take_succ_eq_append_getElem hk, List.flatMap_append]
+    simpa [getElem!_pos parts.val k hk] using h
+  · rw [slice_end, bind_ok]
+    exact (WP.spec_ok _).mpr (by simpa [join] using h)
+
+/-- **h256_xof** and **h256_xof_two** make a reader for the stream of SHAKE256 on all parts, one after the other -/
+theorem IsShake.shake256 {H G : List ℕ → ℕ → ℕ} (hS : IsShake H G) : ∃ At, (∀ parts, hashing.h256_xof parts ⦃ x => At x (join parts) 0 ⦄) ∧
+    (∀ v w, hashing.h256_xof_two v w ⦃ x => At x (join v ++ join w) 0 ⦄) ∧ Reads (call_in% ml_dsa.mu DigestXofReader.read 2) H At := by
+  obtain ⟨⟨Abs, At, T⟩, -⟩ := hS
+  exact ⟨At, fun v => WP.spec_bind T.start fun c h => WP.spec_bind (absorb_spec T.absorb h v) fun c h => T.finish c _ h,
+    fun v w => WP.spec_bind T.start fun c h => WP.spec_bind (absorb_spec T.absorb h v) fun c h => WP.spec_bind (absorb_spec T.absorb h w) fun c h =>
+      T.finish c _ h, T.read⟩
+
+/-- **g128_xof** makes a reader for the stream of SHAKE128 on all parts -/
+theorem IsShake.shake128 {H G : List ℕ → ℕ → ℕ} (hS : IsShake H G) : ∃ At, (∀ parts, hashing.g128_xof parts ⦃ x => At x (join parts) 0 ⦄) ∧
+    Reads (call_in% hashing.rej_ntt_poly_loop.body DigestXofReader.read 2) G At := by
+  obtain ⟨-, Abs, At, T⟩ := hS
+  exact ⟨At, fun v => WP.spec_bind T.start fun c h => WP.spec_bind (absorb_spec T.absorb h v) fun c h => T.finish c _ h, T.read⟩
+
 /-! ## Hashing into an array -/
 
 /-- `h256_xof(parts).read(&mut a)` -/
 theorem IsShake.read_first {H G : List ℕ → ℕ → ℕ} (hS : IsShake H G) (parts : Slice (Slice Std.U8)) {N : Std.Usize} (a : Std.Array Std.U8 N) :
-    (do let x ← hashing.h256_xof parts; (read_in% ml_dsa.mu) x (Array.to_slice a)) ⦃ r =>
+    (do let x ← hashing.h256_xof parts; (call_in% ml_dsa.mu DigestXofReader.read 2) x (Array.to_slice a)) ⦃ r =>
       bytes (Array.from_slice a r.2).val = first N.val (H (join parts)) ⦄ := by
   obtain ⟨At, h1, -, h2⟩ := hS.shake256
   apply WP.spec_bind (h1 parts)
@@ -55,8 +88,6 @@ theorem zeroize_ok (s : Slice Std.U8) :
   unfold Slice.Insts.ZeroizeZeroize.zeroize
   rw [hz, bind_ok]
   exact (WP.spec_ok _).mpr trivial
-
-instance : Inhabited (Slice Std.U8) := ⟨Slice.new _⟩
 
 section
 variable {Core Buffer Reader Block : Type} {H : List ℕ → ℕ → ℕ} {c0 : Result Core} {b0 : Result Buffer}

@@ -1,6 +1,6 @@
 #!/bin/bash
 # check.sh [all]: does the proof hold for the code in this repository, as it is now? Run tools/setup.sh once before. It stops at the first thing that is wrong.
-# 6 minutes on 24 threads, 17 on two; with "all", for a release, step 5 takes many more tests, and 5 minutes more. check/selftest.sh runs this file and uses its
+# 7 minutes on 24 threads, 17 on two; with "all", for a release, step 5 takes many more tests, and 5 minutes more. check/selftest.sh runs this file and uses its
 # functions, to see that they can say no.
 [ "$*" = "" ] || [ "$*" = all ] || { echo "usage: $0 [all]"; exit 1; }
 set -e; cd "$(dirname "${BASH_SOURCE[0]}")"; . tools/env.sh; unset TREE TARGET ONLY AENEAS_OPTS; all=$1

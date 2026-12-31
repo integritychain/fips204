@@ -45,6 +45,8 @@ fn values() {
     assert!(b(Err::<i32, i32>(5)).is_err() && !b(Ok::<i32, i32>(5)).is_err());
     let mut x = b(5i32);
     assert!(std::array::from_ref(&x) == &[5]);
+    let s = &b([5, 7])[..];
+    assert!(<[i32] as AsRef<[i32]>>::as_ref(s) == [5, 7] && <&[i32] as AsRef<[i32]>>::as_ref(&s) == [5, 7]);
     std::array::from_mut(&mut x)[0] = 7;
     assert!(x == 7);
 }
