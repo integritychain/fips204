@@ -8,4 +8,4 @@ package fips204_proof
 -- not part of the proof: what `check.sh` asks of the claim, of the library models and of the specification
 @[default_target] lean_lib Check where
   srcDir := "check"
-  roots := #[`Assumptions, `Models, `SpecVectors]
+  roots := #[`Assumptions, `Models, `SpecVectors, `Unique]

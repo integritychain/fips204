@@ -274,8 +274,8 @@ def HashMLDSA_Verify (pk oid digest sig ctx : List ℕ) : Run Bool :=
   Verify_internal p H G pk ([1, ctx.length] ++ ctx ++ oid ++ digest) sig
 end
 
-/-- the DER encodings of the OIDs of the approved hash functions (2.16.840.1.101.3.4.2.x), each with the number of
-    bytes that Algorithm 5 takes from the function -/
+/-- the DER encodings of the OIDs of the approved hash functions (2.16.840.1.101.3.4.2.x), each with the length of its digest in bytes.
+    Algorithm 5 prints three of the twelve cases; NIST's test vectors have them all. -/
 def preHash : List (List ℕ × ℕ) :=
   let oid (x : ℕ) := [0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, x]
   [ (oid 4, 28),    -- SHA-224

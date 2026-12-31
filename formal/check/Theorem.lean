@@ -1,6 +1,6 @@
 /- Three questions about `fips204.correct`: does it say what `Claim.lean` says, does `Claim.lean` leave out anything that the crate offers, and
-what does the proof rest on? The argument is the module that proves it. This program only reads the compiled files. No code of the project runs, so
-nothing there can change the answers. -/
+what does the proof rest on? The first argument is the module that proves it. The others are those of `check/`, which may rest on no more than that.
+This program only reads the compiled files. No code of the project runs, so nothing there can change the answers. -/
 import Lean
 open Lean
 
@@ -15,7 +15,8 @@ def harmless (type : Expr) : Bool := type.getForallBody.isSort || type.getForall
 
 unsafe def main (args : List String) : IO UInt32 := do
   initSearchPath (← findSysroot)
-  withImportModules #[{ module := args.head!.toName }] {} fun env => do
+  let modules := args.toArray.map (·.toName)
+  withImportModules (modules.map ({ module := · })) {} fun env => do
     let module (c : Name) : Name := (env.getModuleIdxFor? c).elim .anonymous (env.header.moduleNames[·]!)
     let uses (c : Name) : Array Name := ((env.find? c).map (·.type.getUsedConstants)).getD #[]
     let mut wrong := #[]
@@ -49,7 +50,7 @@ unsafe def main (args : List String) : IO UInt32 := do
         wrong := wrong.push s!"Claim.lean says nothing about {c}"
 
     -- what the proof rests on
-    let own := (env.constants.map₁.toList.map (·.1)).filter fun c => (`Fips204).isPrefixOf (module c)
+    let own := (env.constants.map₁.toList.map (·.1)).filter fun c => (`Fips204).isPrefixOf (module c) || modules.contains (module c)
     let mut seen : NameSet := {}
     let mut axioms := #[]
     todo := own.toArray

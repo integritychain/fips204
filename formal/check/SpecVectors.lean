@@ -1,11 +1,10 @@
 import Fips204.Math.Ntt
-import Fips204.Math.Round
 import Mathlib.Tactic.LinearCombination
 /-!
 # `Spec.lean`, run on test vectors
 
-`lake env lean --run check/SpecVectors.lean FILE`, with the FILE that `spec_vectors.py` writes. The definitions are far too
-slow to run as they stand. `KeyGen'`, `Sign'` and `Verify'` keep what is used more than once in tables, and compute the NTT
+`lake env lean --run check/SpecVectors.lean FILE`, with the FILE that `spec_vectors.py` writes; `c2sp.py` runs it for the tests of C2SP.
+The definitions are far too slow to run as they stand. `KeyGen'`, `Sign'` and `Verify'` keep what is used more than once in tables, and compute the NTT
 in layers; `keyGen_eq`, `sign_eq`, `verify_eq` and `external_eq` say that they are the same functions. SHAKE is written out here, so the vectors test it too.
 -/
 open Finset Spec
@@ -41,8 +40,8 @@ def shake (rate n : ℕ) (m : List ℕ) : Array ℕ := Id.run do
   let p := p.set! (len-1) (p[len-1]! + 128)
   let mut a : Array UInt64 := Array.replicate 25 0
   for k in [0:len/rate] do
-    for i in [0:rate] do
-      a := a.modify (i/8) (· ^^^ (p[k*rate+i]!.toUInt64 <<< (8*(i%8)).toUInt64))
+    for i in [0:rate] do   -- mod 256: with a mistake of `spec_changes.py`, the length of a context may be no byte
+      a := a.modify (i/8) (· ^^^ ((p[k*rate+i]! % 256).toUInt64 <<< (8*(i%8)).toUInt64))
     a := keccak a
   let mut out := #[]
   while out.size < n do
@@ -463,17 +462,8 @@ theorem hintBitUnpack_eq (k ω : ℕ) (y : List ℕ) :
       simp only [T, l]
       split <;> split <;> simp_all
 
-/-! ## What the standard says about its definitions, where the vectors do not tell -/
-
--- Table 1
-example : ∀ p ∈ [mldsa44, mldsa65, mldsa87], p.β = p.τ * p.η := by decide
--- Algorithm 11: x modulo 256², in base 256, the least significant digit first
+/-- Algorithm 11, of which the vectors show little: x modulo 256², in base 256, the least significant digit first -/
 example (x : ℕ) : num (twoBytes x) = x % 2^16 := by simp only [num, twoBytes, List.foldr]; omega
--- Algorithm 36: r is r1·2γ2 + r0 modulo q
-example {γ2 : ℤ} (h : IsG γ2) (r : ℤ) : ((Decompose γ2 r).1 * (2*γ2) + (Decompose γ2 r).2) % q = r % q := by
-  obtain ⟨u, -, -, h1, h2⟩ := dec_ex h r
-  rw [dec_eq h r u h1 h2]
-  split <;> simp only <;> omega
 
 /-! ## The test -/
 
@@ -484,22 +474,44 @@ def unhex (s : String) : List ℕ :=
     | _ => []
   go s.toList
 
+def params (set : String) : Params := if set = "ML-DSA-44" then mldsa44 else if set = "ML-DSA-65" then mldsa65 else mldsa87
+-- as many bytes as the algorithms need; with too few, a vector would come out different
+def H := shake 136 680
+def G := shake 168 840
+def n := 5000   -- more rounds than any loop takes
+
+/-- What C2SP's tests hash for number i (`c2sp.py`): how it is rounded, or the i-th public key with a signature of nothing -/
+def accumulated (Z : Array Zq) (test : String) (i : ℕ) : ByteArray :=
+  if test = "rounding" then
+    let two (γ2 : ℤ) := [UseHint γ2 0 i, UseHint γ2 1 i, LowBits γ2 i, |LowBits γ2 i|]
+    let r := [modpm i q, |modpm i q|, (Power2Round i).1, (Power2Round i).2 % q] ++ two mldsa44.γ2 ++ two mldsa65.γ2
+    (String.join (r.map fun x => s!"{x}\n")).toUTF8
+  else
+    let p := params test
+    let ξ := (shake 168 (32*i + 32) []).toList.drop (32*i) |>.take 32
+    let run : Run (List ℕ) := do
+      let (pk, sk) ← KeyGen' Z p H G ξ
+      return pk ++ ((← MLDSA_Sign' Z p H G 821 sk [] [] (List.replicate 32 0)).getD [])
+    ⟨((run n).getD []).toArray.map (·.toUInt8)⟩
+
 def main (args : List String) : IO UInt32 := do
-  -- as many bytes as the algorithms need; with too few, a vector would come out different
-  let H := shake 136 680
-  let G := shake 168 840
   let Z := zetas
+  if let [test, first, last] := args then
+    for i in [first.toNat!:last.toNat!] do (← IO.getStdout).write (accumulated Z test i)
+    return 0
   let mut bad : UInt32 := 0
-  let n := 5000   -- more rounds than any loop takes
   for line in ← IO.FS.lines args.head! do
     let kind :: id :: set :: x := line.splitOn " " | throw (IO.userError "bad line")
-    let p := if set = "ML-DSA-44" then mldsa44 else if set = "ML-DSA-65" then mldsa65 else mldsa87
+    let p := params set
     let approved (oid digest : List ℕ) := preHash.lookup oid == some digest.length
+    let signed (σ : List ℕ) := if σ = [] then none else some σ   -- no signature: signing fails
     let ok ← match kind, x.map unhex with
       | "keyGen", [ξ, pk, sk] => pure (KeyGen' Z p H G ξ n == some (pk, sk))
       | "internal", [sk, rnd, M', σ] => pure (Sign' Z p H G 821 sk M' rnd n == some (some σ))
-      | "sign", [sk, rnd, ctx, M, σ] => pure (MLDSA_Sign' Z p H G 821 sk M ctx rnd n == some (if σ = [] then none else some σ))
-      | "hashSign", [sk, rnd, ctx, oid, digest, σ] => pure (approved oid digest && HashMLDSA_Sign' Z p H G 821 sk oid digest ctx rnd n == some (some σ))
+      -- Algorithm 7 from step 7 on: here the hash of tr and an empty M' is μ
+      | "mu", [sk, rnd, μ, σ] => pure (Sign' Z p (fun m => if m = (sk.drop 64).take 64 then μ.toArray else H m) G 821 sk [] rnd n == some (some σ))
+      | "sign", [sk, rnd, ctx, M, σ] => pure (MLDSA_Sign' Z p H G 821 sk M ctx rnd n == some (signed σ))
+      | "hashSign", [sk, rnd, ctx, oid, digest, σ] => pure (approved oid digest && HashMLDSA_Sign' Z p H G 821 sk oid digest ctx rnd n == some (signed σ))
       | "internalVerify", [pk, σ, M', t] => pure (Verify' Z p H G pk M' σ n == some (t == [1]))
       | "verify", [pk, σ, ctx, M, t] => pure (MLDSA_Verify' Z p H G pk M σ ctx n == some (t == [1]))
       | "hashVerify", [pk, σ, ctx, oid, digest, t] => pure (approved oid digest && HashMLDSA_Verify' Z p H G pk oid digest σ ctx n == some (t == [1]))
