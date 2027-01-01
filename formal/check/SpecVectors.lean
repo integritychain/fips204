@@ -1,5 +1,4 @@
 import Fips204.Math.Ntt
-import Mathlib.Tactic.LinearCombination
 /-!
 # `Spec.lean`, run on test vectors
 
@@ -145,12 +144,10 @@ theorem zeta_eq : zeta zetas = fun m => ζ^(brv8 m) := look_tab _ _
 
 theorem ntt_eq (k : ℕ) (f : ℕ → ℕ → Zq) : ntt zetas k f = tab2 k 256 fun i => NTT (f i) := by
   refine tab_congr fun x _ => tab_congr fun n hn => ?_
-  have h := run_ind (l := layer zetas) (a := f x) (fun k t => ∀ i < 256, blk t (2^(8-k)) i (root i) = NTT (f x) i)
-    (fun t ht i hi => (blk_all t i hi).trans (NTT_congr ht i)) fun k hk t r ht hr i hi => ?_
-  · have := h n hn; rwa [show 2^(8-8) = 1 by norm_num, blk_one] at this
-  · rw [← ht i hi, show 8 - (k+1) = 7 - k by omega]
-    obtain ⟨e, hb, h0, -⟩ := sizes k hk
-    refine layer_blk hk (fun c hc j hj => ?_) i hi
+  have h := run_ind (l := layer zetas) (a := f x) (fun k t => Layers k (f x) t) (fun t ht => .start ht)
+    fun k hk t r ht hr => ht.next fun c hc j hj => ?_
+  · exact h.ntt n hn
+  · obtain ⟨e, hb, h0, -⟩ := sizes k hk
     have hle := Nat.mul_le_mul_left (2 * 2^(7-k)) (show c + 1 ≤ 2^k from hc)
     rw [Nat.mul_succ] at hle
     obtain ⟨p1, p2, p3, p4⟩ := place (c := c) hj
@@ -161,33 +158,22 @@ theorem ntt_eq (k : ℕ) (f : ℕ → ℕ → Zq) : ntt zetas k f = tab2 k 256 f
     exact ⟨rfl, rfl⟩
 theorem inv_eq (k : ℕ) (f : ℕ → ℕ → Zq) : inv zetas k f = tab2 k 256 fun i => invNTT (f i) := by
   refine tab_congr fun x _ => tab_congr fun n hn => ?_
-  have h := run_ind (l := fun s => unlayer zetas (7 - s)) (a := f x) (fun s t => ∀ i < 256, blk t (2^s) i (root i) = 2^s * f x i)
-    (fun t ht i hi => by rw [pow_zero, pow_zero, one_mul, blk_one, ht i hi]) fun s hs t r ht hr i hi => ?_
-  · refine eq_invNTT (f := fun n => 8347681 * (run (fun s => unlayer zetas (7 - s)) (f x)).getD n 0) (fun i hi => ?_) n hn
-    have := h i hi
-    rw [show 2^8 = 256 by norm_num, blk_all _ i hi] at this
-    rw [show NTT (fun n => 8347681 * (run (fun s => unlayer zetas (7 - s)) (f x)).getD n 0) i = 8347681 *
-      NTT (fun n => (run (fun s => unlayer zetas (7 - s)) (f x)).getD n 0) i by
-        unfold NTT; rw [mul_sum]; exact sum_congr rfl fun _ _ => mul_assoc _ _ _, this, ← mul_assoc]
-    rw [show (8347681 * 2^8 : Zq) = 1 by decide +kernel, one_mul]
+  have h := run_ind (l := fun s => unlayer zetas (7 - s)) (a := f x) (fun s t => Unlayers s (f x) t) (fun t ht => .start ht)
+    fun s hs t r ht hr => ?_
+  · exact h.inv n hn
   · obtain ⟨k, hk, rfl⟩ : ∃ k < 8, s = 7 - k := ⟨7 - s, by omega, by omega⟩
     rw [show 7 - (7 - k) = k by omega] at hr
     obtain ⟨e, hb, h0, -⟩ := sizes k hk
-    have L : Layer k r (fun p => 2 * t p) := fun c hc j hj => by
+    have L : Unlayer k t r := fun c hc j hj => by
       have hle := Nat.mul_le_mul_left (2 * 2^(7-k)) (show c + 1 ≤ 2^k from hc)
       rw [Nat.mul_succ] at hle
       obtain ⟨p1, p2, p3, p4⟩ := place (c := c) hj
-      have h1 := tw_inv k hk c hc
       simp only [e]
       rw [hr _ (by omega), hr _ (by omega)]
       unfold unlayer
       simp only [p1, p2, p3, p4, zeta_eq, ite_eq_left hj, ite_eq_right (show ¬ j + 2^(7-k) < 2^(7-k) by omega), Nat.add_sub_cancel]
-      generalize t (2 * 2^(7-k) * c + j) = u
-      generalize t (2 * 2^(7-k) * c + j + 2^(7-k)) = v
-      constructor <;> [linear_combination -(u - v) * h1; linear_combination (u - v) * h1]
-    have := layer_blk hk L i hi
-    rw [blk_smul, ht i hi, e] at this
-    rw [show 2^(7-k+1) = 2 * 2^(7-k) from pow_succ' _ _, ← this, pow_succ]; ring
+      exact ⟨trivial, trivial⟩
+    exact ht.next (by rw [show 7 - (7 - k) = k by omega]; exact L)
 
 section
 variable (p : Params) (T U : List ℕ → Array ℕ)

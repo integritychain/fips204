@@ -17,9 +17,9 @@ def statement(b):
 for m in sys.argv[1:]:
     s = open(f'Fips204/{m}.lean').read(); print(f'--- {m}')
     doc = ''
-    for b in re.split(r'\n(?=/--|/-!|@\[|theorem |private |def |abbrev |structure |macro|syntax|elab|instance |variable|noncomputable |section |end\b|namespace |local |notation|scoped |set_option|open )', s):
+    for b in re.split(r'\n(?=/--|/-!|@\[|theorem |private |def |abbrev |structure |inductive |macro|syntax|elab|instance |variable|noncomputable |section |end\b|namespace |local |notation|scoped |set_option|open )', s):
         if re.fullmatch(r'(?s)\s*(/--((?!-/).)*-/|@\[[^\]]*\]( *set_option .* in)?|(set_option|open) [^\n]* in)\s*', b): doc += b.strip() + '\n'; continue
         b, doc = doc + b, ''
         head = re.sub(r'(?s)^((/--|/-!).*?-/\s*|@\[[^\]]*\]\s*|(set_option|open) [^\n]* in\s*)*', '', b)
         if re.match(r'(private |local )?theorem ', head): print(statement(b))
-        elif re.match(r'(private |noncomputable )*(def|abbrev|structure|variable|macro|syntax|notation|instance|elab)|(meta |public |scoped |local notation|import |open |namespace |set_option |module)', head) or b.startswith('/-!'): print(b.rstrip())
+        elif re.match(r'(private |noncomputable )*(def|abbrev|structure|inductive|variable|macro|syntax|notation|instance|elab)|(meta |public |scoped |local notation|import |open |namespace |set_option |module)', head) or b.startswith('/-!'): print(b.rstrip())

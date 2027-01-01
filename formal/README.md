@@ -42,11 +42,11 @@ $ time ./check.sh  # Does the proof hold for it?
    97 pass, 1 ignored, with rustc 1.85.1
 The proof holds for src/ with the git tree 24540d742823e8e96a58b2fbeef1556ae2ca8d74.
 
-real	7m29.542s
-user	39m52.675s
-sys	1m30.601s
+real	7m18.863s
+user	41m3.148s
+sys	4m28.147s
 
-$ time check/selftest.sh all  # For a release: ./check.sh all, and then: would it notice a mistake? It plants 144
+$ time check/selftest.sh all  # For a release: ./check.sh all, and then: would it notice a mistake? It plants 148
 1. The crate is translated to Lean; for nine other targets that gives the same text, and for twelve other builds a part of it; every cfg in src/ is a known one
 2. Lean accepts the proof; what it assumes can be met; what it claims leaves no choice; the library models pass their tests, and each has one
 3. Claim.lean leaves out nothing public; no axiom says anything; the crate uses no heap, and no function of it calls itself; check/lists.txt has the names
@@ -88,9 +88,12 @@ Refused, as it should be:
    a claim that says nothing about the key that get_public_key returns
    a claim that does not say that a signature is accepted
    a claim that forgets the signatures that are made with the generator of the operating system
+   a claim that does not say that an accepted signature has one encoding
    a claim that says of three constants only that they are themselves
    17 more claims that say less in one place
    a library model without a test
+   an axiom in a file that nothing uses
+   a file whose name is not that of its module
    a theorem from a new axiom
    the same, before Lean's judge
    a proof with an axiom of Lean's library in it
@@ -113,6 +116,7 @@ Refused, as it should be:
    an "example" in check/, which Lean does not keep
    a "sorry" in check/ of which Lean does not warn
    a wrong proof in check/ that Lean's kernel was told to skip
+   the same in a file of Fips204/
    a theorem about Xtensa's mont_reduce that says less than the one in the proof
    a function that uses the heap
    a function that calls itself
@@ -131,9 +135,9 @@ Refused, as it should be:
    a translation that has changed since step 1
 check.sh can say no.
 
-real	41m50.238s
-user	239m31.430s
-sys	11m56.110s
+real	42m24.302s
+user	243m14.394s
+sys	18m7.123s
 ~~~
 
 - The proof holds for the code that the last line of `check.sh` names by its git tree. If `git rev-parse HEAD:src` gives another one today, the code has
@@ -165,7 +169,8 @@ right too.
   context over 255 bytes, a refused OID or digest, a random generator that fails, or no signature in 821 rounds.
 - **Errors.** Each error has the text that the claim names: for a refused private key, OID or digest that of the first check that fails, and for the limit
   of 821 rounds always the same one.
-- **Verifying.** `true` exactly when Algorithm 3 or 5 accepts.
+- **Verifying.** `true` exactly when Algorithm 3 or 5 accepts. A signature that is accepted has one encoding: it is what Algorithm 26 writes for its c̃, z
+  and hint, so no other bytes pass for these three.
 - **Together.** The public key accepts every signature that its private key makes.
 - **Where.** The proof is about the translation for `x86_64-unknown-linux-gnu` with the default features, and `check.sh` runs its tests there only. It does
   not know whether a `usize` has 32 or 64 bits. For other builds, `check.sh` compares their translations with that one:
@@ -186,6 +191,28 @@ generator can make one panic: when the caller's generator panics, or never retur
 **Where the crate has its own rule**, the proof states it: the limit of 821 rounds (Appendix C allows a limit; NIST's list of potential corrections of 31
 July 2026, on the page of the standard, makes 821 the lowest), the check of a loaded private key (`PrivateKeyOk`), and which OIDs and digests the pre-hash
 functions accept (`PreHashOk`).
+
+**About the standard alone**, more is proved than the claim needs. These are statements about `Spec.lean`, with no Rust in them:
+
+- **Algorithms 41 and 42:** eight passes of the outer loop of Algorithm 41 give `NTT` of formula (2.1), and eight of Algorithm 42, with its last
+  factor, give `invNTT` (`Layers.ntt`, `Unlayers.inv` in `Math/Ntt.lean`; `Layer` and `Unlayer` are one pass). The proof of the crate's loops rests
+  on `Layers.ntt` and `Unlayers.ntt`.
+- **Correctness:** for a pair of keys that Algorithm 6 generates, Algorithm 3 accepts what Algorithm 2 returns, and Algorithm 5 what Algorithm 4
+  returns (`keygen_sign_verify`, `keygen_hash_sign_verify`).
+- **Table 2:** the lengths of the keys that Algorithm 6 returns and of a signature that Algorithm 7 returns (`generated_length`, `signed_length`,
+  `table2`).
+- **Rounding:** modulo q, r is HighBits·2γ2 + LowBits (`decompose_sum`); HighBits is one of the (q − 1)/(2γ2) numbers from 0 on (`highBits_range`);
+  and a hint moves the high bits one step at most: modulo q, r stays within 2γ2 + 1 of UseHint(h, r)·2γ2, and within γ2 where the hint is 0
+  (`useHint_near`, `useHint_near_zero`).
+- **One encoding:** a hint that Algorithm 21 accepts has ω ones at most (`hint_weight`); and two strings of the length of a signature whose hints it
+  accepts, and which Algorithm 27 decodes to the same c̃, z and h, are one string (`sig_unique`).
+- **A test that cannot fail:** for ML-DSA-65 and ML-DSA-87 the first test of step 28 in Algorithm 7 never rejects: the norm of c·t0 is below γ2 for
+  every t0 that Algorithm 25 decodes and every c that Algorithm 29 samples (`ct0_below`).
+
+All but the first are in `check/Standard.lean`, and the theorem uses none of those. They say nothing about the crate. They are evidence that
+`Spec.lean` is the standard: a mistake in rounding, in an encoding or in the order of the steps would break some of them. One in what is hashed, or
+in how a sampler reads what the hash gives, would not; the test vectors are for that. Nothing compares the sentences above with the Lean: whoever
+builds on one of these has to read its statement.
 
 ### Not shown
 
@@ -220,15 +247,16 @@ A theorem can be true and say little. Against that:
 - **The claim leaves no choice** (`check/Unique.lean`). Two modules that meet it give the same results for every input, with every random generator, down
   to the text of an error. "Signing returns the signature or an error" would not get through. So a reader of `Claim.lean` has to ask whether what it says
   about the functions is right, and not whether it says enough. And "what the algorithm returns" is one thing: no algorithm that the claim names has two
-  results. That comparison cannot see the public constants, nor that a signature is accepted, which follows from the rest. Both are stated there once more,
-  in other words (`constants`, `accepted`), so that a claim that says less about them does not get through either.
+  results. That comparison cannot see the public constants. Nor can it see that a signature is accepted, and that it has one encoding: both follow from
+  the rest. The three are stated there once more, in other words (`constants`, `accepted`, `encoded`), so that a claim that says less about them does
+  not get through either.
 - **`Spec.lean` is a program, too.** A faster form of it, proved equal, gives the results of 471 test vectors of NIST and Wycheproof, and of seven tests of our
   own for limits that these do not show. It also rounds every number below q as in the test of
   [C2SP](https://github.com/C2SP/CCTV/blob/50a8ecf2a220f4c8bdc4f085789b8e85c26829e7/ML-DSA/accumulated/README.md). `./check.sh all` takes 1,298 vectors, and
   the 100 keys and signatures of C2SP for each parameter set. The crate passes the vectors of NIST and Wycheproof as well.
 - **The parts fit together.** That the public key accepts every signature of its private key follows from the rest of the claim, with facts about the
-  standard only.
-- **Mistakes are noticed.** `check/selftest.sh all` plants 80, in the code, the claim, the proof, the files of `check/`, the library models and the tests,
+  standard only. So does the one encoding of an accepted signature, with the length of the array.
+- **Mistakes are noticed.** `check/selftest.sh all` plants 84, in the code, the claim, the proof, the files of `check/`, the library models and the tests,
   and each is refused; and 64 in `Spec.lean` or its faster form, and each spoils a test. On 29 December 2026, for an earlier version of the proof, 1,564
   small changes were tried in `src/`, one at a time. Lean refused 1,415, but it refuses harmless changes too. What counts are the other 149, and an AI
   agent judged each: it changes no result, or only an assertion, or something that stands under "Not shown" or is assumed. The program for that is not in
@@ -240,8 +268,9 @@ A theorem can be true and say little. Against that:
 
 1. `Fips204/Spec.lean` (500 lines): is it FIPS 204? It is no transcription: its head says which algorithms have another form there, and what it takes from
    NIST's list. No test settles the limit of 821 rounds, and the crate's own rules, in the last section. In the pre-hash functions, only our own tests ask
-   that a context has at most 255 bytes. Where the tests say little about Algorithms 11 and 21, `check/SpecVectors.lean` has a proof.
-2. `Fips204/Claim.lean` (350 lines): what is assumed about SHAKE, and what is proved. Nothing is assumed about a function of this crate, only about those of
+   that a context has at most 255 bytes. Where the tests say little about Algorithms 11 and 21, `check/SpecVectors.lean` has a proof; for Algorithms 41
+   and 42, in whose place it has formula (2.1), `Math/Ntt.lean` has one.
+2. `Fips204/Claim.lean` (360 lines): what is assumed about SHAKE, and what is proved. Nothing is assumed about a function of this crate, only about those of
    `sha3` that it calls: `default`, `update`, `finalize_xof` and `read` of `Shake128` and `Shake256`, and, for secret input, those that hash one block at a
    time. `check/lists.txt` has their names. `check/shake.rs` compares them with a second SHAKE, in pieces of many sizes, and hashes a message of more than 4
    GiB.
@@ -252,15 +281,16 @@ A theorem can be true and say little. Against that:
 5. The destructors in `src/` (`impl Drop` and `ZeroizeOnDrop`, in `types.rs` and `helpers.rs`): do they only wipe, and never panic? The same goes for those
    of `sha3` and `zeroize`.
 6. `check.sh`, `check/Theorem.lean`, `check/part.py`, `check/Assumptions.lean` and, in `check/Unique.lean` and `check/Xtensa.lean`, the definitions `view`
-   and `Stated` and what `view_eq`, `accepted`, `constants`, `one_result` and `same` state (450 lines): do they ask what this page says?
+   and `Stated` and what `view_eq`, `accepted`, `encoded`, `constants`, `one_result` and `same` state (450 lines): do they ask what this page says?
    `check/selftest.sh` shows that they can say no. Is `check/Statement.lean` the claim, and are the lists of `check/lists.txt` ones that you accept? And
-   do `tools/`, `lakefile.lean` and `lake-manifest.json` name the real Lean, mathlib and Aeneas?
+   do `tools/`, `lakefile.lean` and `lake-manifest.json` name the real Lean, mathlib and Aeneas, and does `lakefile.lean` build nothing outside `Fips204/`
+   and `check/`?
 
 These have to be read. Beyond that, trust goes to Charon and Aeneas, with Aeneas' own models of Rust's library, to the Rust compiler, and to Lean; and, as
 Lean, mathlib and Aeneas come already compiled, to those who compiled them. Lean checks all the rest, and two more kernels, one written in Lean and one in
 Rust, check the theorem again with all that it uses: a mistake in the other files of `Fips204/` cannot make the claim wrong. They need a reader only
-against ill will, since Lean runs code from them while it compiles. The proofs in `check/` meet Lean's kernel alone; `check.sh` runs it on
-them once more, since a file can tell Lean to skip it.
+against ill will, since Lean runs code from them while it compiles. The proofs in `check/` meet Lean's kernel alone; `check.sh` runs it once more on
+every file of `Fips204/` and `check/` that has a proof, since a file can tell Lean to skip it.
 
 ## Fair criticism
 
@@ -275,7 +305,7 @@ them once more, since a file can tell Lean to skip it.
 - **The code has given way to the tools.** In 21 places `src/` has the form that they need, not the one that a Rust programmer would write first. A comment
   marks each: `Form required by formal verification`.
 - **It found no bug.** The crate was well tested before.
-- **It is heavy, and it can go stale.** It takes 13 GB of tools, and 9,800 lines of Lean for 5,200 lines of Rust, comments included. No CI job runs it.
+- **It is heavy, and it can go stale.** It takes 13 GB of tools, and 10,100 lines of Lean for 5,200 lines of Rust, comments included. No CI job runs it.
   Whoever changes `src/` has to repair the proof as well, or to say that it no longer holds.
 
 ## Who meets the rules that the standard states in words
@@ -317,7 +347,8 @@ They come from the owner of the crate.
    definitions. No Rust names in it.
 5. **Claim no more than the theorem says.** "Proved" is for Lean, "tested" for the rest. No `sorry`, no `native_decide`, no axiom that states a property,
    and no new assumption in `Claim.lean`, above all none about the bytes of SHAKE. What `check/` proves is a `theorem` with a name, never an `example`:
-   Lean keeps nothing of an `example`, so `check/Theorem.lean` could not see a `sorry` in it.
+   Lean keeps nothing of an `example`, so `check/Theorem.lean` could not see a `sorry` in it. `check.sh` gives that program every file of `Fips204/` and `check/`
+   that has a proof, also one that nothing imports. A fact about the standard that the theorem does not need goes into `check/Standard.lean`.
 
 ### Commands
 
@@ -330,6 +361,7 @@ of disk and 8 GB of memory, and `check.sh` needs `bwrap` (the package bubblewrap
 ./check.sh all                           # the same for a release, with the other builds and more test vectors: half an hour
 check/selftest.sh                        # ./check.sh, and then: does it refuse what is wrong? 14 minutes; with "all", for a release, 42
 COMPARATOR_OPTS=--inadvisably-no-sandbox ./check.sh   # inside a sandbox, where bwrap cannot make another one for the kernels
+cp .lake/lists.txt check/lists.txt       # when step 3 has found other lists: renew them, and read what "git diff check/lists.txt" shows
 translate/translate.sh                   # only translate the crate, to Fips204/Rust: 1 minute, 2 GB of memory. What cargo prints does not matter
 TREE=T translate/translate.sh /tmp/old   # translate the git tree T, or a folder, in place of src/, to /tmp/old, for:
 tools/changed.py /tmp/old                # which definitions are different now? With a part of a name after it: how do they differ?
@@ -339,8 +371,6 @@ ONLY=fips204::ntt::ntt_into translate/translate.sh   # does this function transl
 tools/statements.py Code/Ntt             # what a module proves, without the proofs
 . tools/env.sh                           # puts lake into PATH, for:
 lake build Fips204.Code.Ntt              # compile what is out of date, up to this module; without a name, everything (from scratch: half a minute to 2)
-lake env lean --run check/Theorem.lean Fips204.Correct Assumptions Models SpecVectors Unique Xtensa > check/lists.txt   # after that: renew the lists, and
-                                         # read what "git diff check/lists.txt" shows. If something is wrong, the file says what, in place of the lists
 lake lean tools/unused.lean              # what does the theorem not need? take_all and written_eq are always in this list
 lake lean x.lean                         # one file, for example a scratch file with "#print axioms fips204.…"
 ```
@@ -359,7 +389,7 @@ lake lean x.lean                         # one file, for example a scratch file 
 | `Fips204/Code/` | one theorem for each Rust function |
 | `Fips204/Correct.lean` | the theorem, `correct : Claim` |
 | `translate/` | Rust to Lean |
-| `check/` | what `check.sh` asks beside the proof: does the claim leave out anything public, which axioms are left, does the crate keep from the heap and from calling itself, and what are the names of all that (`Theorem.lean`, `lists.txt`); does Lean's judge find the claim proved (`Statement.lean`); can the assumptions be met, does the claim leave a choice, are the library models and SHAKE right, does `Spec.lean` pass the tests; are the other builds parts of this one (`part.py`, `Xtensa.lean`); and `selftest.sh`: does `check.sh` refuse what is wrong? |
+| `check/` | what `check.sh` asks beside the proof: does the claim leave out anything public, which axioms are left, does the crate keep from the heap and from calling itself, and what are the names of all that (`Theorem.lean`, `lists.txt`); does Lean's judge find the claim proved (`Statement.lean`); can the assumptions be met, does the claim leave a choice, are the library models and SHAKE right, does `Spec.lean` pass the tests, and does it have what the standard says of its algorithms (`Standard.lean`); are the other builds parts of this one (`part.py`, `Xtensa.lean`); and `selftest.sh`: does `check.sh` refuse what is wrong? |
 | `tools/` | setup, and small helpers for a change |
 
 A fact that mentions no Rust goes to `Math/`: there it is short, and it survives a new translation. A proof in `Code/` steps through the code, turns each
@@ -385,7 +415,7 @@ result into the words of `Math/`, and applies a lemma from there. Prove once for
 |---|---|---|
 | `Lib/Loop`, `Data`, `Arith`, `Parts` | loops, arrays, slices; `neg_mask`, `bit_length` | One rule for loops, `iterate`, and all others from it. A mask is 0 or −1: split there |
 | `Code/Reduce` | `mont_reduce`, `partial_reduce32`, `full_reduce32`, `center_mod` | a − t·q is divisible by 2³², since QINV·q ≡ 1 |
-| `Math/Ntt`, `Code/Ntt` | `ntt.rs`, `ZETA_TABLE_MONT` | `blk a n i x` is the value at x of the polynomial in the block of n coefficients around i. A layer halves the blocks and keeps each value at the root of i; backwards the same lemma, times 2. A layer adds q − 1 to the bound forward, and doubles it backward |
+| `Math/Ntt`, `Code/Ntt` | `ntt.rs`, `ZETA_TABLE_MONT` | `blk a n i x` is the value at x of the polynomial in the block of n coefficients around i. A layer halves the blocks and keeps each value at the root of i; backwards the same lemma, times 2, since a pass of Algorithm 42 undoes a layer up to that factor (`Unlayer.layer`). Eight passes give the transform (`Layers`, `Unlayers`). A layer adds q − 1 to the bound forward, and doubles it backward |
 | `Code/Mat`, `Vector`, `Row` | `mat_vec_mul_into`, `infinity_norm`, `center`, `undo_ntt`, `expand_a_mul` | Each pass moves an entry by less than q |
 | `Math/Round`, `Code/Round` | `high_low.rs` | Take the number u of the interval of width 2γ2 that contains r: then all is linear, and `omega` does it |
 | `Math/Bits`, `Code/Pack` | `simple_bit_pack`, `bit_pack` and back | A byte string is one number, and the buffer of the loop is a piece of it |
@@ -394,7 +424,7 @@ result into the words of `Math/`, and applies a lemma from there. Prove once for
 | `Math/Run`, `Math/Sample`, `Lib/Partial`, `Sim`, `Hash`, `Code/Sample`, `Secret` | `hashing.rs` without `expand_mask`; `coeff_from_three_bytes`, `coeff_from_half_byte` | Code and algorithm return together, with the same result (`Sim`). State that at once, not first that a result is in range |
 | `Code/Verify`, `PublicVerify` | `expand_public`, `ntt_t1_d2`, `verify_internal`; `mu`, `check_pre_hash`, `digest_len`, the methods of `Verifier` | `IsKey` says what a key object holds. The three modules come from one macro: one body, with the numbers as parameters |
 | `Math/Private`, `Code/KeyGen`, `Keys` | `key_gen_internal`, `t_row`; `expand_private`, `private_to_public_key`, writing keys | One theorem about a row of t = A·s1 + s2 serves key generation, loading and `get_public_key`. The code samples a row of A when it needs it: steps that do not depend on each other may change places (`Run.comm`) |
-| `Math/Honest`, `Math/Sign`, `Code/SignParts`, `Sign`, `PublicSign` | `challenge_times`, `expand_mask`, `hint_bit_pack`, `sig_encode`; `sign_internal`; `SystemRng`, the methods of `Signer` | First the standard alone: one round as a function of the challenge, and that its result verifies. Then one pass of the code against one round |
+| `Math/Honest`, `Math/Sign`, `Code/SignParts`, `Sign`, `PublicSign` | `challenge_times`, `expand_mask`, `hint_bit_pack`, `sig_encode`; `sign_internal`; `SystemRng`, the methods of `Signer` | First the standard alone: one round as a function of the challenge, and that its result verifies; and that what Algorithm 27 decodes, Algorithm 26 encodes to the same bytes. Then one pass of the code against one round |
 | `Correct` | the three modules in `lib.rs`, `clone` | `Module` ties the methods of a module to the bodies above; `open_method` opens each method down to what the three share |
 
 ### Reading the Lean

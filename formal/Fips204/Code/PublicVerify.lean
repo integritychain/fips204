@@ -1,5 +1,6 @@
 module
 public import Fips204.Code.Verify
+public import Fips204.Math.Sign
 /-!
 # The public functions for verifying
 
@@ -260,6 +261,15 @@ theorem hash_verify_sim (digest ctx oid : Slice Std.U8) :
     exact from_mu hp U hS hkey sig _ _ (by rw [hl] at e; simp [join, Array.to_slice, bytes, e, Std.Array.empty])
 end
 
+/-- what a call returns, the algorithm returns -/
+theorem Does.of_ok {T : Type} {c : Result T} {alg : Run T} (h : Does c alg) {b : T} (e : c = ok b) : alg.Returns b := by
+  by_contra n
+  by_cases x : ∀ b, ¬ alg.Returns b
+  · have := h.endless x; rw [e] at this; simp at this
+  · obtain ⟨b', hb'⟩ := not_forall_not.mp x
+    have := h.returns b' hb'; rw [e] at this
+    exact n ((show b = b' by simpa using this) ▸ hb')
+
 /-- **All methods of `Verifier`, for a key object that holds what belongs to `pk`** -/
 theorem verifies_of_key (hS : IsShake H G) {p : Params} (hp : p.Approved) {K L LD W1 SIG : Std.Usize} {β γ1 γ2 ω τ : Std.I32} (U : Args p K L LD W1 SIG β γ1 γ2 ω τ)
     {V : traits.Verifier (types.PublicKey K L) (Std.Array Std.U8 SIG)} (hv : V.verify = traits.Verifier.verify.default V)
@@ -272,6 +282,17 @@ theorem verifies_of_key (hS : IsShake H G) {p : Params} (hp : p.Approved) {K L L
     simp only [lift, bind_ok]
     rw [← join_one]; exact parts _ sig ctx
   have hash d sig ctx oid := hh key d sig ctx oid ▸ hash_verify_sim hp U hS hkey sig d ctx oid
-  exact ⟨fun m sig ctx => (one m sig ctx).does, fun m sig ctx => (parts m sig ctx).does, fun d sig ctx oid h => ((hash d sig ctx oid).1 h).does,
-    fun d sig ctx oid => (hash d sig ctx oid).2⟩
+  have len (sig : Std.Array Std.U8 SIG) : (bytes sig.val).length = sigLen p := by rw [bytes_length, sigLen, ← U.SIG]; simp
+  have f1 m sig ctx := (one m sig ctx).does
+  have f2 m sig ctx := (parts m sig ctx).does
+  have f3 d sig ctx oid h := ((hash d sig ctx oid).1 h).does
+  have f4 d sig ctx oid := (hash d sig ctx oid).2
+  refine ⟨f1, f2, f3, f4, fun m ms d sig ctx oid h => ?_⟩
+  -- the last field, from the four before it and the length alone: what is accepted, the algorithm accepts; and that has one encoding
+  rcases h with e | e | e
+  · exact MLDSA_verify_encoded (bytes_ok _) (len sig) ((f1 m sig ctx).of_ok e)
+  · exact MLDSA_verify_encoded (bytes_ok _) (len sig) ((f2 ms sig ctx).of_ok e)
+  · by_cases x : PreHashOk (bytes oid.val) (bytes d.val)
+    · exact HashMLDSA_verify_encoded (bytes_ok _) (len sig) ((f3 d sig ctx oid x).of_ok e)
+    · rw [f4 d sig ctx oid x] at e; simp at e
 end fips204

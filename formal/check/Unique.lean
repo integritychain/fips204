@@ -1,7 +1,8 @@
 /- The claim fixes every result. `view` is what each function of a module returns, for every input; of a key one sees what its methods return. `view_eq`:
 two modules that meet the claim have the same view, with every random number generator. So a claim that left a choice, such as "signing returns the
 signature or an error", would not get through here. `one_result`: an algorithm of the claim has one result at most. And what `view` cannot see is said
-once more, in other words: the constants, and that a signature is accepted. A claim that said less there would not get through either. -/
+once more, in other words: the constants, that a signature is accepted, and that it has one encoding. A claim that said less there would not get
+through either. -/
 import Fips204.Claim
 import Fips204.Math.Sign
 open Aeneas Aeneas.Std Result
@@ -204,6 +205,38 @@ theorem accepted (h : ModuleCorrect p H G a) {sk pk : List ℕ} {key : types.Pri
     fun I rng rng' m c σ e => A.multipart_sign m c σ (Or.inr (Or.inl ⟨_, I, rng, rng', e⟩)), fun m c σ e => A.multipart_sign m c σ (Or.inr (Or.inr e)),
     fun rnd d c o σ e => A.hash_sign d c o σ (Or.inl ⟨rnd, e⟩), fun I rng rng' d c o σ e => A.hash_sign d c o σ (Or.inr (Or.inl ⟨_, I, rng, rng', e⟩)),
     fun d c o σ e => A.hash_sign d c o σ (Or.inr (Or.inr e))⟩
+
+/-- **A signature that is accepted has one encoding**, written out: `one_encoding` says no less -/
+theorem encoded {pk : List ℕ} {key : types.PublicKey K L} (h : IsPublicKey p H G a pk key) (sig : Std.Array Std.U8 SIG) :
+    (∀ m c, a.verifier.verify key m sig c = ok true →
+      sigEncode p (sigC p (bytes sig.val)) (sigZ p (bytes sig.val)) (hint p.ω (sigY p (bytes sig.val))) = bytes sig.val) ∧
+    (∀ m c, a.verifier.multipart_verify key m sig c = ok true →
+      sigEncode p (sigC p (bytes sig.val)) (sigZ p (bytes sig.val)) (hint p.ω (sigY p (bytes sig.val))) = bytes sig.val) ∧
+    (∀ d c o, a.verifier.hash_verify key d sig c o = ok true →
+      sigEncode p (sigC p (bytes sig.val)) (sigZ p (bytes sig.val)) (hint p.ω (sigY p (bytes sig.val))) = bytes sig.val) := by
+  let u : Slice Std.U8 := Slice.new _
+  let v : Slice (Slice Std.U8) := Slice.new _
+  exact ⟨fun m c e => h.verifies.one_encoding m v u sig c u (.inl e), fun m c e => h.verifies.one_encoding u m u sig c u (.inr (.inl e)),
+    fun d c o e => h.verifies.one_encoding u v d sig c o (.inr (.inr e))⟩
+
+/-- one of the three methods accepts the signature, for some message or digest and some context -/
+def Accepted (a : Api KG K L PK SK SIG) (key : types.PublicKey K L) (sig : Std.Array Std.U8 SIG) : Prop :=
+  (∃ m c, a.verifier.verify key m sig c = ok true) ∨ (∃ m c, a.verifier.multipart_verify key m sig c = ok true) ∨
+    ∃ d c o, a.verifier.hash_verify key d sig c o = ok true
+
+/-- So **no second encoding is accepted**: two signatures that are accepted, by whichever methods and keys, with the same c̃, z and hint, are the
+    same bytes -/
+theorem accepted_once {pk pk' : List ℕ} {key key' : types.PublicKey K L} (h : IsPublicKey p H G a pk key) (h' : IsPublicKey p H G a pk' key')
+    {sig sig' : Std.Array Std.U8 SIG} (e : Accepted a key sig) (e' : Accepted a key' sig')
+    (hc : sigC p (bytes sig.val) = sigC p (bytes sig'.val)) (hz : ∀ i < p.l, ∀ n < 256, sigZ p (bytes sig.val) i n = sigZ p (bytes sig'.val) i n)
+    (hh : ∀ i < p.k, ∀ n < 256, hint p.ω (sigY p (bytes sig.val)) i n = hint p.ω (sigY p (bytes sig'.val)) i n) : sig = sig' := by
+  have enc {pk : List ℕ} {key : types.PublicKey K L} (h : IsPublicKey p H G a pk key) {sig : Std.Array Std.U8 SIG} (e : Accepted a key sig) :
+      sigEncode p (sigC p (bytes sig.val)) (sigZ p (bytes sig.val)) (hint p.ω (sigY p (bytes sig.val))) = bytes sig.val := by
+    rcases e with ⟨m, c, e⟩ | ⟨m, c, e⟩ | ⟨d, c, o, e⟩
+    · exact (encoded h sig).1 m c e
+    · exact (encoded h sig).2.1 m c e
+    · exact (encoded h sig).2.2 d c o e
+  exact array_inj (encoded_unique (enc h e) (enc h' e') hc hz hh)
 end
 
 /-- **The public constants**, one by one: `Constants` says no less -/

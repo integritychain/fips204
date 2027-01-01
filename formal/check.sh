@@ -55,11 +55,17 @@ build() {
   ! grep "has local changes\|declaration uses" "$w/out"
 }
 build
-replay() {   # MODULE…: Lean's kernel once more, on every declaration of these modules. A file can tell Lean to skip it, and no other kernel sees check/
-  (ulimit -s unlimited; for module in "$@"; do lake env leanchecker "$module" || exit 1; done) > "$w/out" 2>&1 || { tail -5 "$w/out"; return 1; }
+replay() {   # MODULE…: Lean's kernel once more, on every declaration of these modules. A file can tell Lean to skip it, and the other kernels only see
+  # what the theorem uses, which is nothing of check/
+  (ulimit -s unlimited; printf '%s\n' "$@" | xargs -P "$(nproc)" -I{} lake env leanchecker {}) > "$w/out" 2>&1 || { tail -5 "$w/out"; return 1; }
 }
-checks=$(cd check && ls *.lean | sed 's/\.lean$//' | grep -vx "Theorem\|Statement")   # the modules of check/ that Lake builds
-replay $checks
+ours() {   # the modules of Fips204/ and of check/, in any folder there; not check/Theorem.lean, a program, nor the statement for the judge. Steps 2 and 3
+  # look at these by name. Lake would also build a file behind a link, or one whose path is not the name of its module, and they would not see it
+  local odd; odd=$(find Fips204 check -type l -o -name '*.lean' ! -regex '[A-Za-z0-9_/]*\.lean')
+  [ -z "$odd" ] || { echo "a link, or not the name of a module: $odd" >&2; return 1; }
+  find Fips204 check -name '*.lean' ! -path check/Theorem.lean ! -path check/Statement.lean | sed 's/^check\///; s/\.lean$//' | tr / . | sort
+}
+modules=$(ours); replay $modules
 named() {   # FILE: does check/Models.lean name each model in it?
   local m models; models=$(grep -oP '^(@\[\w+\] )?(def|structure) \K[\w.]+' "$1") || { echo "no model in $1"; return 1; }
   for m in $models; do grep -qwF "$m" check/Models.lean || { echo "check/Models.lean has no test for $m"; return 1; }; done
@@ -82,8 +88,8 @@ listed() {   # FILE: the lists of check/lists.txt? By name: what the theorem res
   diff check/lists.txt "$1" > "$w/out" ||
     { head -20 "$w/out"; echo 'check/lists.txt (<) has other lists: see "When the code has changed" in README.md'; return 1; }
 }
-plain check/*.lean; coreOnly "$w/crate/src"
-theorem Fips204.Correct $checks > "$w/lists" || { cat "$w/lists"; exit 1; }; listed "$w/lists"
+plain $(find check -name '*.lean'); coreOnly "$w/crate/src"
+theorem $modules > "$w/lists" || { cat "$w/lists"; exit 1; }; cp "$w/lists" .lake/lists.txt; listed "$w/lists"
 awk '/^==/ { k++; next } k { n[k]++ } END { print "   " n[3] + n[4] " public items: " n[3] " in the claim, " n[4] " under \"Not shown\""
   print "   the theorem rests on " n[1] " axioms and items without a body; Claim.lean assumes something about " n[2] " of them" }' "$w/lists"
 

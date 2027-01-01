@@ -1,7 +1,7 @@
 /- Questions about `fips204.correct` and about the translated crate. Does `Claim.lean` leave out anything that the crate offers? Does anything here rest on an
 axiom that says something? Does the crate use the heap, or does a function of it call itself? If all is well, it prints lists, name by name: what the theorem
 rests on, what is public, and what the claim does not reach. `check.sh` compares them with `check/lists.txt`, so that every change of them shows in git.
-The first argument is the module that proves the theorem. The others are those of `check/`, which may rest on no more than that.
+The arguments are the modules to look at: `check.sh` gives all of `Fips204/` and of `check/`. Those of `check/` may rest on no more than the theorem does.
 This program only reads the compiled files. No code of the project runs, so nothing there can change the answers. -/
 import Lean
 open Lean
@@ -126,7 +126,7 @@ unsafe def main (args : List String) : IO UInt32 := do
       IO.println s!"== {title}"
       for n in (names.map toString).toArray.qsort (· < ·) do IO.println n
     IO.println "# check/Theorem.lean prints these lists, and check.sh compares them with check/lists.txt: a change of what is assumed or covered shows in git."
-    IO.println s!"# To renew that file: lake env lean --run check/Theorem.lean {" ".intercalate args} > check/lists.txt"
+    IO.println "# To renew that file when check.sh has found other lists: cp .lake/lists.txt check/lists.txt. Then read what has changed."
     list "the theorem rests on: axioms of Lean, and items of other crates that have no body" <| (reach env #[`fips204.correct]).toList.filter isAxiom
     list "of these, the functions that Claim.lean assumes something about" <|
       assumed.eraseDups.filter fun c => isAxiom c && !(env.find? c).get!.type.getForallBody.isSort

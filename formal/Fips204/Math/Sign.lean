@@ -3,10 +3,11 @@ public import Fips204.Math.Private
 public import Fips204.Math.Honest
 public import Fips204.Math.Sample
 /-!
-# Signatures verify
+# Signatures verify, and have one encoding
 
 Entirely about the standard: no code. `sign_verifies`: a signature that Algorithm 7 returns for a private key passes
-Algorithm 8 for the public key that belongs to it.
+Algorithm 8 for the public key that belongs to it. `sigEncode_decode`: a string of the length of a signature whose hint Algorithm 21 accepts is the
+encoding of what Algorithm 27 decodes from it, so no second string passes for the same c̃, z and h (`encoded_unique`).
 -/
 @[expose] public section
 namespace Spec
@@ -112,6 +113,110 @@ theorem hint_pack (h : ℕ → ℕ → ℤ) {k ω : ℕ} (hω : (upTo h k).lengt
   rcases h01 with h0 | h0
   · rw [ite_eq_right (fun h' => e.mp h' h0), h0]
   · rw [ite_eq_left (e.mpr (by rw [h0]; norm_num)), h0]
+
+/-! ## One encoding for each hint -/
+
+section
+variable {k ω : ℕ} {y : List ℕ}
+
+/-- two lists of one length with the same entries -/
+theorem ext_getD {l l' : List ℕ} (hl : l.length = l'.length) (h : ∀ j < l.length, l.getD j 0 = l'.getD j 0) : l = l' := by
+  refine List.ext_getElem hl fun j h1 h2 => ?_
+  have := h j h1
+  rwa [getD_lt h1, getD_lt h2] at this
+
+/-- a list of numbers below N that grows is what stays of 0, …, N − 1 when only its members are kept -/
+theorem filter_mem_range {S : List ℕ} {N : ℕ} (hs : S.Pairwise (· < ·)) (hN : ∀ x ∈ S, x < N) :
+    (List.range N).filter (fun n => decide (n ∈ S)) = S :=
+  List.Pairwise.eq_of_mem_iff (List.pairwise_lt_range.filter _) hs fun a => by
+    simp only [List.mem_filter, List.mem_range, decide_eq_true_eq]; exact ⟨fun h => h.2, fun h => ⟨hN a h, h⟩⟩
+
+/-- the positions of row i, as the bytes list them -/
+def listed (ω : ℕ) (y : List ℕ) (i : ℕ) : List ℕ := (List.range (cut ω y (i+1) - cut ω y i)).map fun t => y.getD (cut ω y i + t) 0
+
+/-- the positions that `hint` reads from row i are the listed ones, in their order: the checks of Algorithm 21 make them grow -/
+theorem ones_hint (hb : Bytes y) (hl : y.length = ω + k) (hy : HintOk k ω y) {i : ℕ} (hi : i < k) : ones (hint ω y) i 256 = listed ω y i := by
+  obtain ⟨h1, h2, h3⟩ := hy.1 i hi
+  have grow : ∀ d s, cut ω y i ≤ s → s + d + 1 < cut ω y (i+1) → y.getD s 0 < y.getD (s + d + 1) 0 := by
+    intro d
+    induction d with
+    | zero => intro s a b; exact h3 (s + 1) b (by omega)
+    | succ d ih => intro s a b; exact (ih s a (by omega)).trans (h3 (s + d + 1 + 1) b (by omega))
+  have sorted : (listed ω y i).Pairwise (· < ·) := by
+    refine List.pairwise_iff_getElem.mpr fun s t hs ht hst => ?_
+    simp only [listed, List.length_map, List.length_range] at hs ht
+    simp only [listed, List.getElem_map, List.getElem_range]
+    obtain ⟨d, rfl⟩ : ∃ d, t = s + d + 1 := ⟨t - s - 1, by omega⟩
+    have := grow d (cut ω y i + s) (by omega) (by omega)
+    rwa [show cut ω y i + s + d + 1 = cut ω y i + (s + d + 1) by omega] at this
+  have small : ∀ x ∈ listed ω y i, x < 256 := by
+    intro x hx
+    obtain ⟨t, ht, rfl⟩ := List.mem_map.mp hx
+    rw [List.mem_range] at ht
+    rw [getD_lt (show cut ω y i + t < y.length by omega)]; exact hb _ (List.getElem_mem _)
+  have mem (n : ℕ) : Listed y (cut ω y i) (cut ω y (i+1)) n ↔ n ∈ listed ω y i := by
+    unfold Listed listed
+    rw [List.mem_map]
+    constructor
+    · rintro ⟨j, a, b, rfl⟩
+      exact ⟨j - cut ω y i, List.mem_range.mpr (by omega), by rw [show cut ω y i + (j - cut ω y i) = j by omega]⟩
+    · rintro ⟨t, ht, rfl⟩
+      rw [List.mem_range] at ht
+      exact ⟨cut ω y i + t, by omega, by omega, rfl⟩
+  rw [← filter_mem_range sorted small]
+  unfold ones
+  refine List.filter_congr fun n _ => ?_
+  unfold hint
+  by_cases c : Listed y (cut ω y i) (cut ω y (i+1)) n
+  · rw [ite_eq_left c]; simp [(mem n).mp c]
+  · rw [ite_eq_right c]; simpa using fun h => c ((mem n).mpr h)
+
+/-- so many positions stand before row i -/
+theorem upTo_hint (hb : Bytes y) (hl : y.length = ω + k) (hy : HintOk k ω y) {i : ℕ} (hi : i ≤ k) : (upTo (hint ω y) i).length = cut ω y i := by
+  induction i with
+  | zero => simp [upTo, cut]
+  | succ i ih =>
+    have := (hy.1 i (by omega)).1
+    rw [upTo_succ, List.length_append, ih (by omega), ones_hint hb hl hy (by omega)]
+    simp only [listed, List.length_map, List.length_range]; omega
+
+/-- **Encoding a hint undoes decoding**: ω + k bytes that Algorithm 21 accepts are what Algorithm 20 writes for the hint that it reads from them -/
+theorem hintBitPack_unpack (hb : Bytes y) (hl : y.length = ω + k) (hy : HintOk k ω y) : HintBitPack k ω (hint ω y) = y := by
+  have up {i : ℕ} (hi : i ≤ k) := upTo_hint hb hl hy hi
+  have top : cut ω y k ≤ ω := by
+    rcases Nat.eq_zero_or_pos k with rfl | h
+    · simp [cut]
+    · have := (hy.1 (k - 1) (by omega)).2.1; rwa [show k - 1 + 1 = k by omega] at this
+  have hω : (upTo (hint ω y) k).length ≤ ω := by rw [up (le_refl k)]; exact top
+  have len : (HintBitPack k ω (hint ω y)).length = ω + k := by
+    rw [hintBitPack_eq]; simp only [List.length_append, List.length_replicate, List.length_map, List.length_range]; omega
+  refine ext_getD (len.trans hl.symm) fun j hj => ?_
+  rw [len] at hj
+  by_cases c : ω ≤ j
+  · obtain ⟨i, rfl⟩ : ∃ i, j = ω + i := ⟨j - ω, by omega⟩
+    rw [getD_count _ (by omega) hω, up (by omega)]
+    simp [cut]
+  by_cases c' : cut ω y k ≤ j
+  · rw [hy.2 j (by omega) c', hintBitPack_eq, List.getD_eq_getElem?_getD, List.getElem?_append_left (by simp; omega),
+      List.getElem?_append_right (by rw [up (le_refl k)]; exact c')]
+    simp [List.getElem?_replicate]; split <;> rfl
+  have rows : ∀ i ≤ k, ∀ j < cut ω y i, (HintBitPack k ω (hint ω y)).getD j 0 = y.getD j 0 := by
+    intro i
+    induction i with
+    | zero => intro _ j hj; simp [cut] at hj
+    | succ i ih =>
+      intro hi j hj
+      by_cases d : j < cut ω y i
+      · exact ih (by omega) j d
+      obtain ⟨t, rfl⟩ : ∃ t, j = cut ω y i + t := ⟨j - cut ω y i, by omega⟩
+      have e := ones_hint hb hl hy (show i < k by omega)
+      have ht : t < (listed ω y i).length := by simp only [listed, List.length_map, List.length_range]; omega
+      have := getD_row (hint ω y) (ω := ω) (show i < k by omega) (t := t) (by rw [e]; exact ht)
+      rw [up (by omega), e] at this
+      rw [this, getD_lt ht]
+      simp only [listed, List.getElem_map, List.getElem_range]
+  exact rows k (le_refl k) j (by omega)
+end
 
 /-! ## One round of Algorithm 7 -/
 
@@ -384,4 +489,67 @@ theorem HashMLDSA_sign_verifies (h : (HashMLDSA_Sign p H G limit sk oid digest c
   · obtain ⟨n, h⟩ := h; exact absurd (Run.pure_some.mp h) (by simp)
   · rename_i hc; rw [ite_eq_right hc]; exact sign_verifies hp hl hR hA ha h
 end
+/-! ## One encoding for each signature -/
+
+/-- the length of a signature -/
+def sigLen (p : Params) : ℕ := p.lam4 + p.l * (32 * zbits p) + (p.ω + p.k)
+
+theorem bytes_drop {b : List ℕ} (h : Bytes b) (n : ℕ) : Bytes (b.drop n) := fun x hx => h x (List.mem_of_mem_drop hx)
+
+/-- **Encoding a signature undoes decoding**: a string of the length of a signature whose hint Algorithm 21 accepts is what Algorithm 26 writes for
+    the c̃, z and h that Algorithm 27 reads from it -/
+theorem sigEncode_decode {σ : List ℕ} (hb : Bytes σ) (hl : σ.length = sigLen p) (hy : HintOk p.k p.ω (sigY p σ)) :
+    sigEncode p (sigC p σ) (sigZ p σ) (hint p.ω (sigY p σ)) = σ := by
+  unfold sigLen at hl
+  have rows : ((List.range p.l).flatMap fun i => BitPack (zbits p) p.γ1 (sigZ p σ i)) = (σ.drop p.lam4).take (p.l * (32 * zbits p)) := by
+    rw [← rows_part]
+    refine rows_congr fun i hi => ?_
+    have : i * (32 * zbits p) + 32 * zbits p ≤ p.l * (32 * zbits p) := by rw [← Nat.succ_mul]; exact Nat.mul_le_mul_right _ hi
+    exact bitPack_unpack (bytes_part hb _ _ _) (length_part (by omega))
+  have pack : HintBitPack p.k p.ω (hint p.ω (sigY p σ)) = sigY p σ :=
+    hintBitPack_unpack (bytes_drop hb _) (by unfold sigY; rw [List.length_drop]; omega) hy
+  unfold sigEncode
+  rw [rows, pack]
+  unfold sigC sigY
+  rw [← List.take_add, List.take_append_drop]
+
+theorem hintBitPack_congr {k ω : ℕ} {h h' : ℕ → ℕ → ℤ} (e : ∀ i < k, ∀ n < 256, h i n = h' i n) : HintBitPack k ω h = HintBitPack k ω h' := by
+  have up : ∀ i ≤ k, upTo h i = upTo h' i := fun i hi => rows_congr fun j hj => List.filter_congr fun n hn => by
+    rw [e j (by omega) n (List.mem_range.mp hn)]
+  rw [hintBitPack_eq, hintBitPack_eq, up k (le_refl k)]
+  congr 1
+  exact List.map_congr_left fun i hi => by rw [up (i+1) (by have := List.mem_range.mp hi; omega)]
+
+/-- two strings that are the encodings of what they decode to, with the same c̃, z and h, are one string -/
+theorem encoded_unique {σ σ' : List ℕ} (e : sigEncode p (sigC p σ) (sigZ p σ) (hint p.ω (sigY p σ)) = σ)
+    (e' : sigEncode p (sigC p σ') (sigZ p σ') (hint p.ω (sigY p σ')) = σ') (c : sigC p σ = sigC p σ')
+    (z : ∀ i < p.l, ∀ n < 256, sigZ p σ i n = sigZ p σ' i n) (h : ∀ i < p.k, ∀ n < 256, hint p.ω (sigY p σ) i n = hint p.ω (sigY p σ') i n) :
+    σ = σ' := by
+  rw [← e, ← e', c, sigEncode_congr z]; unfold sigEncode; rw [hintBitPack_congr h]
+
+/-- a signature that Algorithm 8 accepts has a hint that Algorithm 21 accepts -/
+theorem verify_hintOk {pk M σ : List ℕ} (h : (Verify_internal p H G pk M σ).Returns true) : HintOk p.k p.ω (sigY p σ) := by
+  by_contra c
+  obtain ⟨n, e⟩ := h
+  unfold Verify_internal at e
+  rw [ite_eq_left c] at e
+  exact absurd (Run.pure_some.mp e) (by simp)
+
+/-- **What Algorithm 3 accepts is the one encoding of its c̃, z and h** -/
+theorem MLDSA_verify_encoded {pk M σ ctx : List ℕ} (hb : Bytes σ) (hl : σ.length = sigLen p) (h : (MLDSA_Verify p H G pk M σ ctx).Returns true) :
+    sigEncode p (sigC p σ) (sigZ p σ) (hint p.ω (sigY p σ)) = σ := by
+  obtain ⟨n, e⟩ := h
+  unfold MLDSA_Verify at e
+  split at e
+  · exact absurd (Run.pure_some.mp e) (by simp)
+  · exact sigEncode_decode hb hl (verify_hintOk ⟨n, e⟩)
+
+/-- … and so is what Algorithm 5 accepts -/
+theorem HashMLDSA_verify_encoded {pk oid digest σ ctx : List ℕ} (hb : Bytes σ) (hl : σ.length = sigLen p)
+    (h : (HashMLDSA_Verify p H G pk oid digest σ ctx).Returns true) : sigEncode p (sigC p σ) (sigZ p σ) (hint p.ω (sigY p σ)) = σ := by
+  obtain ⟨n, e⟩ := h
+  unfold HashMLDSA_Verify at e
+  split at e
+  · exact absurd (Run.pure_some.mp e) (by simp)
+  · exact sigEncode_decode hb hl (verify_hintOk ⟨n, e⟩)
 end Spec

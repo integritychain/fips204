@@ -256,8 +256,8 @@ theorem fwd_layers (a : Poly) (hB : Bd (q-1) a) :
     ntt.ntt_into_loop1_loop0 a 0#usize 128#usize ⦃ r => Hat (co a) r ⦄ := by
   unfold ntt.ntt_into_loop1_loop0
   apply iterate (fun k (p : Poly × Std.Usize × Std.Usize) => p.2.2.val = 2^(8-k)/2 ∧ p.2.1.val + 1 = 2^k ∧
-      Bd ((k+1)*(q-1)) p.1 ∧ ∀ i < 256, blk (cz p.1) (2^(8-k)) i (root i) = NTT (cz a) i) (Nat.zero_le 8)
-    ⟨by norm_num, by norm_num, by simpa using hB, fun i hi => by rw [show 2^(8-0) = 256 by norm_num]; exact blk_all _ i hi⟩
+      Bd ((k+1)*(q-1)) p.1 ∧ Layers k (cz a) (cz p.1)) (Nat.zero_le 8)
+    ⟨by norm_num, by norm_num, by simpa using hB, by exact .start fun _ _ => rfl⟩
   · rintro k ⟨w, m, len⟩ _ hk ⟨h1, h2, h3, h4⟩
     simp only at h1 h2 h3 h4
     pass ntt.ntt_into_loop1_loop0.body
@@ -271,7 +271,7 @@ theorem fwd_layers (a : Poly) (hB : Bd (q-1) a) :
     step as ⟨len1, hlen1⟩
     · rcases System.Platform.numBits_eq with h | h <;> simp [h]
     have hlen1' : len1.val = len.val / 2 := by rw [hlen1]; simp [Nat.shiftRight_eq_div_pow]
-    refine ⟨?_, by simp only; rw [hm1, pow_succ]; omega, ?_, fun i hi => ?_⟩
+    refine ⟨?_, by simp only; rw [hm1, pow_succ]; omega, ?_, h4.next fun c hc j hj => ?_⟩
     · simp only; rw [hlen1', hL, show 8 - (k+1) = 7 - k by omega]
     · refine cover hnb fun c hc j hj => ?_
       obtain ⟨-, -, b1, b2, b3, b4⟩ := hw1 c hc j hj
@@ -279,16 +279,13 @@ theorem fwd_layers (a : Poly) (hB : Bd (q-1) a) :
       rw [Nat.mul_succ] at hle
       obtain ⟨c1, c2⟩ := h3 (2 * len.val * c + j) (by omega)
       push_cast; omega
-    · simp only
-      rw [show 8 - (k+1) = 7 - k by omega, ← h4 i hi]
-      refine layer_blk hk (fun c hc j hj => ?_) i hi
-      obtain ⟨a1, a2, -⟩ := hw1 c hc j (by rwa [hL])
+    · obtain ⟨a1, a2, -⟩ := hw1 c hc j (by rwa [hL])
       simp only [h2L, ← hL]; exact ⟨a1, a2⟩
   · rintro ⟨w, m, len⟩ ⟨h1, -, h3, h4⟩
     simp only at h1 h3 h4
     pass ntt.ntt_into_loop1_loop0.body
     rw [ite_eq_right (show ¬ len ≥ 1#usize by norm_num at h1; scalar_tac)]
-    exact (WP.spec_ok _).mpr ⟨fun i hi => (blk_one _ i _).symm.trans (h4 i hi), h3.mono (by norm_num)⟩
+    exact (WP.spec_ok _).mpr ⟨h4.ntt, h3.mono (by norm_num)⟩
 
 /-- the first loop copies the input -/
 theorem fwd_copy {N : Std.Usize} (w w_hat : Std.Array Poly N) :
@@ -416,8 +413,8 @@ theorem inv_layers (a : Poly) (hB : Bd (q-1) a) :
       (∀ i < 256, NTT (cz r) i = 256 * cz a i) ∧ Bd (256*(q-1)) r ⦄ := by
   unfold ntt.inv_ntt_into_loop1_loop0
   apply iterate (fun s (p : Poly × Std.Usize × Std.Usize) => p.2.2.val = 2^s ∧ p.2.1.val = 2^(8-s) ∧
-      Bd (2^s*(q-1)) p.1 ∧ ∀ i < 256, blk (cz p.1) (2^s) i (root i) = 2^s * cz a i) (Nat.zero_le 8)
-    ⟨by norm_num, by norm_num, by simpa using hB, fun i _ => by rw [pow_zero, pow_zero, one_mul]; exact blk_one _ i _⟩
+      Bd (2^s*(q-1)) p.1 ∧ Unlayers s (cz a) (cz p.1)) (Nat.zero_le 8)
+    ⟨by norm_num, by norm_num, by simpa using hB, by exact .start fun _ _ => rfl⟩
   · rintro s ⟨w, m, len⟩ _ hs ⟨h1, h2, h3, h4⟩
     simp only at h1 h2 h3 h4
     pass ntt.inv_ntt_into_loop1_loop0.body
@@ -439,7 +436,7 @@ theorem inv_layers (a : Poly) (hB : Bd (q-1) a) :
       rw [hlen1, Nat.shiftLeft_eq, Nat.mod_eq_of_lt]
       · ring
       · rw [usize_size]; omega
-    refine ⟨by simp only; rw [hlen1', h1, pow_succ]; ring, by simp only; rw [hm1]; congr 1; omega, ?_, fun i hi => ?_⟩
+    refine ⟨by simp only; rw [hlen1', h1, pow_succ]; ring, by simp only; rw [hm1]; congr 1; omega, ?_, ?_⟩
     · refine cover hnb fun c hc j hj => ?_
       obtain ⟨b1, -, b3, b4⟩ := hw1 c hc j hj
       have hle := Nat.mul_le_mul_left (2 * len.val) (show c + 1 ≤ 2^k from hc)
@@ -447,32 +444,17 @@ theorem inv_layers (a : Poly) (hB : Bd (q-1) a) :
       obtain ⟨c1, c2⟩ := h3 (2 * len.val * c + j) (by omega)
       obtain ⟨c3, c4⟩ := h3 (2 * len.val * c + j + len.val) (by omega)
       simp only [pow_succ, hs]; omega
-    · simp only
-      have L : Layer k (cz w1) (fun p => 2 * cz w p) := by
+    · have L : Unlayer k (cz w) (cz w1) := by
         intro c hc j hj
         obtain ⟨a1, a2, -⟩ := hw1 c hc j (by rwa [hL])
-        have t := tw_inv k hk c hc
-        rw [pow_succ', ← sub_eq_zero] at t
-        simp only [h2L, ← hL]
-        have a1' : cz w1 (2 * len.val * c + j) = cz w (2 * len.val * c + j) + cz w (2 * len.val * c + j + len.val) := by
-          unfold cz; rw [a1, Int.cast_add]
-        have a2' : cz w1 (2 * len.val * c + j + len.val) = -ζ^(brv8 (2 * 2^k - 1 - c)) *
-          (cz w (2 * len.val * c + j) - cz w (2 * len.val * c + j + len.val)) := a2
-        rw [a1', a2']
-        constructor
-        · linear_combination -(cz w (2 * len.val * c + j) - cz w (2 * len.val * c + j + len.val)) * t
-        · linear_combination (cz w (2 * len.val * c + j) - cz w (2 * len.val * c + j + len.val)) * t
-      have := layer_blk hk L i hi
-      rw [blk_smul, ← hks, h4 i hi, show 8 - k = s + 1 by omega] at this
-      rw [← this, pow_succ]; ring
+        simp only [h2L, ← hL, pow_succ']
+        exact ⟨by unfold cz; rw [a1, Int.cast_add], a2⟩
+      exact h4.next (by rw [show 7 - s = k by omega]; exact L)
   · rintro ⟨w, m, len⟩ ⟨h1, -, h3, h4⟩
     simp only at h1 h3 h4
     pass ntt.inv_ntt_into_loop1_loop0.body
     rw [ite_eq_right (show ¬ len < 256#usize by norm_num at h1; scalar_tac)]
-    refine (WP.spec_ok _).mpr ⟨fun i hi => ?_, h3.mono (by norm_num)⟩
-    have := h4 i hi
-    rw [show 2^8 = 256 by norm_num, blk_all _ i hi] at this
-    rw [this]; norm_num
+    exact (WP.spec_ok _).mpr ⟨h4.ntt, h3.mono (by norm_num)⟩
 
 @[step]
 theorem fmont_spec : ntt.inv_ntt_into.F_MONT ⦃ f => f.val = 41978 ⦄ := by

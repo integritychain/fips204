@@ -8,7 +8,8 @@ public import Mathlib.Tactic.NormNum.Prime
 # The NTT
 
 One statement about a layer of butterflies serves both directions: the forward code goes from `a` to `r` by a
-layer, and the inverse code finds an `r` from which a layer leads back to `2·a`.
+layer, and the inverse code finds an `r` from which a layer leads back to `2·a`. Eight passes of the outer loop of Algorithm 41 give `NTT` of
+formula (2.1), and eight of Algorithm 42, with its last factor, give `invNTT` (`Layers.ntt`, `Unlayers.inv`).
 -/
 @[expose] public section
 namespace Spec
@@ -38,7 +39,8 @@ def blk (a : ℕ → Zq) (n i : ℕ) (x : Zq) : Zq := ∑ j ∈ range n, a (i / 
 /-- the twiddle factor of block c in layer k -/
 def tw (k c : ℕ) : Zq := ζ^(brv8 (2^k + c))
 
-/-- `r` comes from `a` by layer k: 2^k blocks, each pairing coefficients 2^(7−k) apart -/
+/-- `r` comes from `a` by layer k: 2^k blocks, each pairing coefficients 2^(7−k) apart. This is one pass of the outer loop of Algorithm 41, with
+    len = 2^(7−k): block c has m = 2^k + c -/
 def Layer (k : ℕ) (a r : ℕ → Zq) : Prop :=
   ∀ c < 2^k, ∀ j < 2^(7-k), let p := 2^(8-k) * c + j
     r p = a p + tw k c * a (p + 2^(7-k)) ∧ r (p + 2^(7-k)) = a p - tw k c * a (p + 2^(7-k))
@@ -202,4 +204,67 @@ theorem NTT_congr {f g : ℕ → Zq} (h : ∀ j < 256, f j = g j) (m : ℕ) : NT
   sum_congr rfl fun j hj => by rw [h j (mem_range.mp hj)]
 theorem invNTT_congr {v v' : ℕ → Zq} (h : ∀ i < 256, v i = v' i) (n : ℕ) : invNTT v n = invNTT v' n :=
   congrArg (8347681 * ·) (sum_congr rfl fun i hi => by rw [h i (mem_range.mp hi)])
+
+/-! ## Eight layers (Algorithms 41 and 42) -/
+
+/-- `r` comes from `a` by the layers 0, …, k − 1: the passes of the outer loop of Algorithm 41, after its copy of the input -/
+inductive Layers : ℕ → (ℕ → Zq) → (ℕ → Zq) → Prop
+  | start {a r : ℕ → Zq} (h : ∀ i < 256, r i = a i) : Layers 0 a r
+  | next {k : ℕ} {a t r : ℕ → Zq} (h : Layers k a t) (l : Layer k t r) : Layers (k+1) a r
+
+/-- after k layers the blocks of 2^(8−k) coefficients have the values of the whole polynomial -/
+theorem Layers.blk {k : ℕ} {a r : ℕ → Zq} (h : Layers k a r) (hk : k ≤ 8) (i : ℕ) (hi : i < 256) : blk r (2^(8-k)) i (root i) = NTT a i := by
+  induction h with
+  | start h => exact (blk_all _ i hi).trans (NTT_congr h i)
+  | @next k a t r h l ih => rw [show 8 - (k + 1) = 7 - k by omega, layer_blk (by omega) l i hi]; exact ih (by omega)
+
+/-- **Algorithm 41**: the eight layers give the NTT -/
+theorem Layers.ntt {a r : ℕ → Zq} (h : Layers 8 a r) (i : ℕ) (hi : i < 256) : r i = NTT a i := by
+  have := h.blk (le_refl 8) i hi
+  rwa [show 2^(8-8) = 1 by norm_num, blk_one] at this
+
+/-- `r` comes from `t` by one pass of the outer loop of Algorithm 42, with len = 2^(7−k): in block c, where m = 2^(k+1) − 1 − c, the sum, and
+    −ζ^BitRev8(m) times the difference -/
+def Unlayer (k : ℕ) (t r : ℕ → Zq) : Prop :=
+  ∀ c < 2^k, ∀ j < 2^(7-k), let p := 2^(8-k) * c + j
+    r p = t p + t (p + 2^(7-k)) ∧ r (p + 2^(7-k)) = -ζ^(brv8 (2^(k+1) - 1 - c)) * (t p - t (p + 2^(7-k)))
+
+/-- such a pass undoes layer k, up to a factor 2 -/
+theorem Unlayer.layer {k : ℕ} (hk : k < 8) {t r : ℕ → Zq} (h : Unlayer k t r) : Layer k r fun p => 2 * t p := by
+  intro c hc j hj
+  obtain ⟨a1, a2⟩ := h c hc j hj
+  have ht := tw_inv k hk c hc
+  simp only at a1 a2 ⊢
+  rw [a1, a2]
+  generalize t (2^(8-k) * c + j) = u
+  generalize t (2^(8-k) * c + j + 2^(7-k)) = v
+  generalize tw k c = x at ht ⊢
+  generalize ζ^(brv8 (2^(k+1) - 1 - c)) = y at ht ⊢
+  constructor <;> rw [← mul_assoc, ht] <;> ring
+
+/-- `r` comes from `v` by the first s passes of the outer loop of Algorithm 42, which undo the layers 7, …, 8 − s -/
+inductive Unlayers : ℕ → (ℕ → Zq) → (ℕ → Zq) → Prop
+  | start {v r : ℕ → Zq} (h : ∀ i < 256, r i = v i) : Unlayers 0 v r
+  | next {s : ℕ} {v t r : ℕ → Zq} (h : Unlayers s v t) (l : Unlayer (7 - s) t r) : Unlayers (s+1) v r
+
+/-- after s of them the blocks of 2^s coefficients have 2^s times the given values -/
+theorem Unlayers.blk {s : ℕ} {v r : ℕ → Zq} (h : Unlayers s v r) (hs : s ≤ 8) (i : ℕ) (hi : i < 256) : blk r (2^s) i (root i) = 2^s * v i := by
+  induction h with
+  | start h => rw [pow_zero, pow_zero, one_mul, blk_one, h i hi]
+  | @next s v t r h l ih =>
+    have := layer_blk (k := 7 - s) (by omega) (l.layer (by omega)) i hi
+    rw [blk_smul, show 7 - (7 - s) = s by omega, show 8 - (7 - s) = s + 1 by omega, ih (by omega)] at this
+    rw [← this, pow_succ]; ring
+
+/-- so the eight of them give 256 times the polynomial whose NTT was given, … -/
+theorem Unlayers.ntt {v r : ℕ → Zq} (h : Unlayers 8 v r) (i : ℕ) (hi : i < 256) : NTT r i = 256 * v i := by
+  have := h.blk (le_refl 8) i hi
+  rw [show 2^8 = 256 by norm_num, blk_all _ i hi] at this
+  rw [this]; norm_num
+
+/-- … and **Algorithm 42**: with its last factor, 256⁻¹ = 8347681, they give the inverse -/
+theorem Unlayers.inv {v r : ℕ → Zq} (h : Unlayers 8 v r) (j : ℕ) (hj : j < 256) : 8347681 * r j = invNTT v j := by
+  refine eq_invNTT (f := fun n => 8347681 * r n) (fun i hi => ?_) j hj
+  rw [show NTT (fun n => 8347681 * r n) i = 8347681 * NTT r i by unfold NTT; rw [mul_sum]; exact sum_congr rfl fun _ _ => mul_assoc _ _ _,
+    h.ntt i hi, ← mul_assoc, show (8347681 * 256 : Zq) = 1 by decide +kernel, one_mul]
 end Spec

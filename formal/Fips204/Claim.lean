@@ -111,6 +111,11 @@ structure Does {T : Type} (call : Result T) (alg : Run T) : Prop where
   returns : ∀ b, alg.Returns b → call = ok b
   endless : (∀ b, ¬ alg.Returns b) → call = div
 
+/-- σ is the encoding of what it decodes to: Algorithm 26 makes σ again of its c̃, its z and its hint. Two such strings with the same c̃, z and hint
+    are one string (`encoded_unique` in `Math/Sign.lean`). For a string of the length of a signature, as the claim has it, this says that
+    Algorithm 21 accepts its hint. -/
+def OneEncoding (p : Params) (σ : List ℕ) : Prop := sigEncode p (sigC p σ) (sigZ p σ) (hint p.ω (sigY p σ)) = σ
+
 /-- **What is proved** of a loaded key and the methods of `Verifier`: they do what the algorithm of FIPS 204 does, for every message, signature and
     context. `pk` is the byte string that the key was loaded from. -/
 structure Verifies (p : Params) (H G : List ℕ → ℕ → ℕ) (pk : List ℕ) {K L SIG : Std.Usize}
@@ -126,6 +131,9 @@ structure Verifies (p : Params) (H G : List ℕ → ℕ → ℕ) (pk : List ℕ)
   /-- any other OID and digest are rejected -/
   hash_reject : ∀ digest sig ctx oid, ¬ PreHashOk (bytes oid.val) (bytes digest.val) →
     V.hash_verify key digest sig ctx oid = ok false
+  /-- **a signature that one of the three accepts has one encoding**: no other bytes pass for its c̃, z and hint -/
+  one_encoding : ∀ message parts digest sig ctx oid, V.verify key message sig ctx = ok true ∨
+    V.multipart_verify key parts sig ctx = ok true ∨ V.hash_verify key digest sig ctx oid = ok true → OneEncoding p (bytes sig.val)
 
 /-! ## Proved: signing -/
 

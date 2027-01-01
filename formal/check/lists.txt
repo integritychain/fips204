@@ -1,5 +1,5 @@
 # check/Theorem.lean prints these lists, and check.sh compares them with check/lists.txt: a change of what is assumed or covered shows in git.
-# To renew that file: lake env lean --run check/Theorem.lean Fips204.Correct Assumptions Models SpecVectors Unique Xtensa > check/lists.txt
+# To renew that file when check.sh has found other lists: cp .lake/lists.txt check/lists.txt. Then read what has changed.
 == the theorem rests on: axioms of Lean, and items of other crates that have no body
 Classical.choice
 Quot.sound

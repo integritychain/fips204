@@ -4,7 +4,9 @@
 # the end all is as before.
 set -e; . "$(dirname "$0")/../check.sh"
 code=Fips204/Rust/Funs.lean; planted=Fips204/Rust/Planted; library=.lake/packages/plausible
-back() { cp "$w/Funs.lean" $code; rm -f $planted.lean .lake/build/*/lean/$planted.* .lake/build/ir/$planted.*; git -C $library checkout -q README.md; }
+back() {
+  cp "$w/Funs.lean" $code; rm -f $planted.lean $planted.x.lean .lake/build/*/lean/$planted.* .lake/build/ir/$planted.*; git -C $library checkout -q README.md
+}
 cp $code "$w/"; trap 'back; rm -rf "$w"' EXIT
 
 refused() {   # WHAT WHY COMMAND…: the command has to fail, and to print WHY
@@ -80,6 +82,7 @@ weaker "says nothing about the key that get_public_key returns" "get_public_key 
 weaker "does not say that a signature is accepted" \
   "accepts : ∀ sk pk key pubkey, IsPrivateKey p H G api sk pk key → IsPublicKey p H G api pk pubkey → Accepts api key pubkey" "accepts : True"
 weaker "forgets the signatures that are made with the generator of the operating system" " ∨ os = ok (.Ok σ)" " ∨ os = ok (.Ok σ) ∧ False"
+weaker "does not say that an accepted signature has one encoding" "→ OneEncoding p (bytes sig.val)" "→ True"
 weaker "says of three constants only that they are themselves" "= (1312#usize, 2560#usize, 2420#usize)" \
   "= (ml_dsa_44.PK_LEN, ml_dsa_44.SK_LEN, ml_dsa_44.SIG_LEN)"
 more=0
@@ -110,6 +113,11 @@ echo "   $more more claims that say less in one place"
 echo 'def planted : Nat := 0' > "$w/models"
 refused "a library model without a test" "check/Models.lean has no test for planted" named "$w/models"
 
+plant 'axiom planted : 1 = 2'; build
+refused "an axiom in a file that nothing uses" "an axiom that says something: planted" theorem $(ours)
+touch $planted.x.lean
+refused "a file whose name is not that of its module" "not the name of a module: $planted.x.lean" ours
+rm $planted.x.lean
 plant 'import Fips204.Claim' 'axiom planted : fips204.Claim' 'theorem fips204.correct : fips204.Claim := planted'; build
 refused "a theorem from a new axiom" "an axiom that says something: planted" theorem Fips204.Rust.Planted
 refused "the same, before Lean's judge" "Illegal axiom detected: 'planted'" judge Statement Fips204.Rust.Planted fips204.correct
@@ -154,6 +162,9 @@ LEAN_PATH=$w refused 'a "sorry" in check/ of which Lean does not warn' "an axiom
 outside 'import Lean' 'open Lean' 'set_option debug.skipKernelTC true in' \
   'run_cmd Elab.Command.liftCoreM <| addDecl (.thmDecl { «name» := `planted, levelParams := [], type := mkConst ``False, value := mkConst ``True.intro })'
 LEAN_PATH=$w refused "a wrong proof in check/ that Lean's kernel was told to skip" "expected to have type" replay Outside
+plant 'module' 'meta import Lean' 'open Lean in' 'set_option debug.skipKernelTC true in' \
+  'run_cmd Elab.Command.liftCoreM <| addDecl (.thmDecl { «name» := `planted, levelParams := [], type := mkConst ``False, value := mkConst ``True.intro })'; build
+refused "the same in a file of Fips204/" "expected to have type" replay $(ours)
 cp check/Xtensa.lean "$w/"; swap "$w/Xtensa.lean" " ∧ (r.val : Zq) = a.val * Rinv ⦄ := by
   have ht" " ⦄ := by
   have ht"; swap "$w/Xtensa.lean" ", by rw [hc, e, mul_assoc, R_Rinv, mul_one]⟩" "⟩"
