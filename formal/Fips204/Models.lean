@@ -38,8 +38,10 @@ def core.num.I32.ilog2 (x : Std.I32) : Result Std.U32 :=
 
 def core.num.U8.reverse_bits (x : Std.U8) : Result Std.U8 := ok ⟨x.bv.reverse⟩
 
-/-- on a 64-bit target -/
-def core.num.Usize.to_le_bytes (x : Std.Usize) : Array Std.U8 8#usize := core.num.U64.to_le_bytes (UScalar.cast .U64 x)
+/-- the bytes of a `usize`: 8, or 4 on a 32-bit target -/
+def usizeBytes : Std.Usize := ⟨BitVec.ofNat _ (System.Platform.numBits / 8)⟩
+def core.num.Usize.to_le_bytes (x : Std.Usize) : Array Std.U8 usizeBytes :=
+  Array.make usizeBytes ((List.range usizeBytes.val).map fun i => ⟨BitVec.ofNat _ (x.val / 256^i)⟩)
 
 /-! ## `Option`, `Result` and arrays -/
 

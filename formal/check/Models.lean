@@ -48,6 +48,7 @@ def each {I X : Type} (next : I → Result (Option X × I × (I → Option X →
 #guard is (Usize.Insts.CoreConvertTryFromI32TryFromIntError.try_from 0#i32) (ok (.Ok 0#usize))
 #guard is (Usize.Insts.CoreConvertTryFromI32TryFromIntError.try_from 7#i32) (ok (.Ok 7#usize))
 #guard is (Usize.Insts.CoreConvertTryFromI32TryFromIntError.try_from (-1)#i32) (ok (.Err ()))
+#guard usizeBytes.val * 8 == System.Platform.numBits   -- 8 bytes on the machine that runs this, 4 on a 32-bit target
 #guard (core.num.Usize.to_le_bytes ⟨BitVec.ofNat _ 0x0123456789abcdef⟩).val.map (·.val) == [0xef, 0xcd, 0xab, 0x89, 0x67, 0x45, 0x23, 0x01]
 #guard is (core.bool.Bool.then_some true 5#i32) (ok (some 5#i32)) && is (core.bool.Bool.then_some false 5#i32) (ok none)
 #guard is (core.result.Result.is_err (.Err 5#i32 : core.result.Result Std.I32 Std.I32)) (ok true)

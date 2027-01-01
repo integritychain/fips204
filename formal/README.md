@@ -2,13 +2,13 @@
 
 This folder holds a proof, checked by a computer, about the Rust code in `../src`: for every input the code computes what the
 standard [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final) (ML-DSA) specifies, and it never panics. The proof takes some
-things for granted, above all that SHAKE is right, and it is silent about others, above all about timing and secrets left in
+things for granted, above all that SHAKE is right, and it is silent about others, above all about constant-time operation and secrets fully wiped from
 memory. This page lists both in detail, amongst others.
 
 1. `Fips204/Spec.lean` is the standard as mathematics, in the language of the proof assistant [Lean 4](https://lean-lang.org).
 2. [Charon and Aeneas](https://github.com/AeneasVerif/aeneas) translate the Rust source of the crate into the same language.
 3. `Fips204/Claim.lean` says what is assumed, and for each public function how the two agree.
-4. `Math/`, `Lib/`, `Code/` and `Correct.lean`, in the same folder, prove that claim. Lean checks every step, and a second program does so again.
+4. `Math/`, `Lib/`, `Code/` and `Correct.lean`, in the same folder, prove that claim. Lean checks every step, and two more programs do so again.
 
 `./check.sh` does all of this for the code as it is now. The proof belongs to one state of `src/`: a change there can break
 it, and then it has to be brought up to date again. The second half of this page, [Working on the proof](#working-on-the-proof),
@@ -22,7 +22,7 @@ Once, before the first run, `tools/setup.sh` downloads the tools for Linux x86-6
 them and they take approximately 13 GB, and one Rust nightly toolchain into rustup.
 
 ~~~
-December 31, 2026
+January 1, 2027
 13th Gen Intel® Core™ i7-13700K × 24  Circa 2022  Aeneas nightly-2026.12.24-e70d34e  Charon 0.1.343  Lean 4.36.0  Rust 1.85.1  fips204 v0.6.0
 
 $ cd formal  # this directory
@@ -31,41 +31,93 @@ $ git rev-parse HEAD:src  # The code in question
 $ time ./check.sh  # Does the proof hold for it?
 1. The crate is translated to Lean; for 64-bit Arm, with Linux and with macOS, that gives the same text; every cfg in src/ is a known one
 2. Lean accepts the proof; what it assumes can be met; what it claims leaves no choice; the library models pass their tests, and each has one
-3. The theorem says what Claim.lean says; that leaves out nothing public; nothing is left open
-   92 public items are in the claim or under "Not shown"
-   6047 declarations rest on the axioms of Lean and 127 items without a body
-4. A second kernel accepts the proof too, with all that it uses, down to Lean's own library
+3. Claim.lean leaves out nothing public; no axiom says anything; the crate uses no heap, and no function of it calls itself; check/lists.txt has the names
+   92 public items: 87 in the claim, 5 under "Not shown"
+   the theorem rests on 105 axioms and items without a body; Claim.lean assumes something about 12 of them
+4. Lean's judge finds check/Statement.lean proved, from the listed axioms alone; three kernels accept the proof, down to Lean's own library
 5. Spec.lean gives the results of test vectors of NIST and Wycheproof, and rounds every number below q as in C2SP's test
    478 tests agree
    rounding: 8380417 results have the hash of C2SP
 6. The translated copy of the crate passes its own tests, and those of what the proof assumes: check/models.rs, check/shake.rs
-   97 pass, 1 ignored
+   97 pass, 1 ignored, with rustc 1.85.1
 The proof holds for src/ with the git tree 24540d742823e8e96a58b2fbeef1556ae2ca8d74.
 
-real	6m47.962s
-user	44m25.974s
-sys	1m26.836s
+real	7m29.542s
+user	39m52.675s
+sys	1m30.601s
 
-$ time check/selftest.sh  # Would check.sh notice a mistake? It runs check.sh once more, and then plants 91 mistakes
-...
+$ time check/selftest.sh all  # For a release: ./check.sh all, and then: would it notice a mistake? It plants 144
+1. The crate is translated to Lean; for nine other targets that gives the same text, and for twelve other builds a part of it; every cfg in src/ is a known one
+2. Lean accepts the proof; what it assumes can be met; what it claims leaves no choice; the library models pass their tests, and each has one
+3. Claim.lean leaves out nothing public; no axiom says anything; the crate uses no heap, and no function of it calls itself; check/lists.txt has the names
+   92 public items: 87 in the claim, 5 under "Not shown"
+   the theorem rests on 105 axioms and items without a body; Claim.lean assumes something about 12 of them
+4. Lean's judge finds check/Statement.lean proved, from the listed axioms alone; three kernels accept the proof, down to Lean's own library
+5. Spec.lean gives the results of test vectors of NIST and Wycheproof, and rounds every number below q as in C2SP's test
+   1305 tests agree
+   rounding: 8380417 results have the hash of C2SP
+   ML-DSA-44: 100 results have the hash of C2SP
+   ML-DSA-65: 100 results have the hash of C2SP
+   ML-DSA-87: 100 results have the hash of C2SP
+6. The translated copy of the crate passes its own tests, and those of what the proof assumes: check/models.rs, check/shake.rs
+   97 pass, 1 ignored, with rustc 1.85.1
+The proof holds for src/ with the git tree 24540d742823e8e96a58b2fbeef1556ae2ca8d74.
+
 Refused, as it should be:
    a line of the crate that only Arm has
    a line of the crate that only some processors get
+   a crate that can name the heap
+   a crate that uses the heap, which the translation does not show
+   a function with a line less
+   a method of an implementation with a line less
+   a definition above the first one of a file
+   a translation with a file more
+   a method twice in an implementation
+   a function that is only the beginning of the proved one
+   a line of the crate that only builds without default-rng have
+   another upper_halves for Xtensa than the one that is proved
    a library that was edited
    a proof with a "sorry"
    an assumption that nothing meets
    a claim that lets signing return an error in place of a signature
    a claim that lets a refused private key load too
+   a claim that leaves the text of an error open
+   a claim that leaves open which check refused a private key
+   a claim that lets a call panic where the algorithm does not end
+   a claim that says nothing of a random generator that panics
    a claim that says nothing about the key that get_public_key returns
+   a claim that does not say that a signature is accepted
+   a claim that forgets the signatures that are made with the generator of the operating system
+   a claim that says of three constants only that they are themselves
+   17 more claims that say less in one place
    a library model without a test
    a theorem from a new axiom
+   the same, before Lean's judge
+   a proof with an axiom of Lean's library in it
    a theorem that says something else
    a claim that is not in Claim.lean
+   the same, before check/Theorem.lean
    a claim without ml_dsa_44.try_keygen
    a claim without traits.Signer.try_sign
    a claim without types.PublicKey.Insts.CoreCloneClone.clone
+   a public function reInst, named like a part of a trait
+   a public function traits.default, named like a part of a trait
+   a public function Insts.planted, named like a part of a trait
+   a public function traits.Planted.checkInst, named like a part of a trait
+   a module of the claim with code around one of its functions
+   a crate in which nothing is public
+   a list that is not as check/lists.txt has it
+   a proof that needs an axiom more than the list has
+   a "native_decide" in check/
+   a "bv_decide" in check/
+   an "example" in check/, which Lean does not keep
+   a "sorry" in check/ of which Lean does not warn
+   a wrong proof in check/ that Lean's kernel was told to skip
+   a theorem about Xtensa's mont_reduce that says less than the one in the proof
+   a function that uses the heap
+   a function that calls itself
    a wrong proof that Lean's kernel has not seen
-   a proof that was not exported
+   a theorem that is not in the export
    a wrong digit in a vector
    a test of rounding without the last number
    64 small mistakes in Spec.lean
@@ -79,17 +131,20 @@ Refused, as it should be:
    a translation that has changed since step 1
 check.sh can say no.
 
-real	12m9.761s
-user	73m6.181s
-sys	5m44.541s
+real	41m50.238s
+user	239m31.430s
+sys	11m56.110s
 ~~~
 
 - The proof holds for the code that the last line of `check.sh` names by its git tree. If `git rev-parse HEAD:src` gives another one today, the code has
   changed since this run: run `./check.sh` again. The same goes for a change of `Cargo.toml`, such as another edition or another `sha3`: that hash covers
   `src/` alone.
 - Each numbered line is a question. The script stops at the first one that is answered with no, so then the last of these lines is the one that failed.
-- The proof knows nothing about the "items without a body", except what `Claim.lean` assumes about SHAKE. They are types and functions of other crates, such
-  as `sha3`, and of Rust's library, and one function of this crate, `wipe_registers`.
+- `all` is for a release. Without it `check.sh` takes 7 minutes: step 1 then asks only for 64-bit Arm beside x86-64, and step 5 takes 478 tests. The
+  self-test runs `check.sh` first, here with `all`, and then plants its mistakes: a line for each, and two lines for 17 and for 64 of them.
+- `check/lists.txt` has the names behind the numbers of step 3. The theorem rests on the three axioms of Lean and on 102 items without a body: types and
+  functions of other crates, such as `sha3`, and of Rust's library. The proof knows nothing about them, except what `Claim.lean` assumes about 12 of the
+  functions, for SHAKE.
 - The ignored test is an endless loop, to be started by hand.
 
 ## What we believe this shows
@@ -108,16 +163,25 @@ right too.
   and `clone` gives the key.
 - **Signing.** The result is the signature of Algorithm 2 or 4 for 32 bytes from the caller's seed, the caller's generator or `OsRng`, or an error: a
   context over 255 bytes, a refused OID or digest, a random generator that fails, or no signature in 821 rounds.
+- **Errors.** Each error has the text that the claim names: for a refused private key, OID or digest that of the first check that fails, and for the limit
+  of 821 rounds always the same one.
 - **Verifying.** `true` exactly when Algorithm 3 or 5 accepts.
 - **Together.** The public key accepts every signature that its private key makes.
-- **Where.** On `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` and `aarch64-apple-darwin` (macOS): the crate translates to the same text for these
-  three targets. `check.sh` runs its tests on the first only. Five more gave the same text on 31 December 2026, but `check.sh` does not ask that: Windows,
-  macOS and Linux with musl on x86-64, 64-bit RISC-V, and big-endian 64-bit PowerPC. So did Linux on 32-bit x86 and Arm (`i686`, `armv7`), but the proof is
-  not about them: one library model is right for 64 bits only.
+- **Where.** The proof is about the translation for `x86_64-unknown-linux-gnu` with the default features, and `check.sh` runs its tests there only. It does
+  not know whether a `usize` has 32 or 64 bits. For other builds, `check.sh` compares their translations with that one:
+  - **The same text:** 64-bit Arm with Linux and with macOS; and, with `all`, x86-64 with Windows, with macOS and with musl, 64-bit RISC-V, big-endian 64-bit
+    PowerPC, and Linux on 32-bit x86 and Arm (`i686`, `armv7`).
+  - **A part of that text,** with `all`: on x86-64 without `default-rng`, with one parameter set, and with both; and without `default-rng` for Cortex-M0 and
+    Cortex-M4 (`thumbv6m`, `thumbv7em`), 32-bit RISC-V and WebAssembly. Each function of such a build is a function of the proved text, word for word, so what
+    is proved of it holds there too; the build has fewer functions, and its traits fewer methods.
+  - **Xtensa,** with `all`, for ESP32 and without `default-rng`: it has its own form of `mont_reduce`. That function and its helper are all that differs
+    from the text above, and `check/Xtensa.lean` proves one statement of both forms: the one that the proofs above `mont_reduce` use. That no proof looks
+    into the function itself was tried once, on 31 December 2026: with Xtensa's form in place of the other, the whole proof compiled. `check.sh` does not
+    repeat that, so Lean has not run the proof on that translation.
 
 The proof assumes nothing about the bytes that SHAKE returns, so it cannot show that the samplers of the standard end. Where the algorithm returns, so does
-the code, with the same answer; where the code returns, so does the algorithm. No call panics, whatever these bytes are, as long as the random generator
-returns.
+the code, with the same answer; where the algorithm does not end, the code does not end. No call panics, whatever these bytes are. Only a random
+generator can make one panic: when the caller's generator panics, or never returns, the call that asked it does the same.
 
 **Where the crate has its own rule**, the proof states it: the limit of 821 rounds (Appendix C allows a limit; NIST's list of potential corrections of 31
 July 2026, on the page of the standard, makes 821 the lowest), the check of a loaded private key (`PrivateKeyOk`), and which OIDs and digests the pre-hash
@@ -128,13 +192,14 @@ functions accept (`PreHashOk`).
 - **SHAKE:** that it is right, which `check.sh` only tests; that the samplers end.
 - **Secrets:** constant time; that secrets are wiped, also by `zeroize()`; what a private key does after `zeroize()`.
 - **Destructors:** what runs when a value is dropped. The translation leaves it out, so the proof does not see a panic there; a test would have to hit it.
-- **Resources:** how much stack a call takes, and so that the stack is large enough; the quality of random bytes.
-- **Other builds:** other targets, such as all with 32 bits, so not the lines that only Xtensa and WebAssembly have; anything but release mode with the
-  default features, so not `acvp-internal` and `dudect`; that no `debug_assert!` fails; features that another crate turns on in `sha3`, `zeroize` or
-  `rand_core`. `check.sh` refuses a `cfg` that asks for more, such as for a processor feature (`-C target-cpu`), and what reads the version or the environment
-  of the compiler, or another file.
-- **Other code:** the C library and the Python bindings (`../ffi`); `==` and debug printing of public keys, `clone_from` of private keys; the text of an
-  error.
+- **Resources:** how much stack a call takes, and so that the stack is large enough; the quality of random bytes. The translation would show neither a
+  stack that is too small nor a request for memory that fails. So `check.sh` refuses what could bring one in without a word: a function of the crate that
+  calls itself, and a crate that uses `alloc` or `std`. For the other targets of step 1 only `core` is compiled, so such a crate does not build there.
+- **Other builds:** targets and sets of features that "Where" does not name, so not two of the three parameter sets, not Xtensa with `default-rng`, not
+  WebAssembly with `default-rng`, which has lines of its own, and not `acvp-internal` and `dudect`; anything but release mode; that no `debug_assert!`
+  fails; features that another crate turns on in `sha3`, `zeroize` or `rand_core`. `check.sh` refuses a `cfg` that asks for more, such as for a processor
+  feature (`-C target-cpu`), and what reads the version or the environment of the compiler, or another file.
+- **Other code:** the C library and the Python bindings (`../ffi`); `==` and debug printing of public keys, `clone_from` of private keys.
 - **ML-DSA itself:** that it is secure.
 
 ### Why the claim is not empty
@@ -142,22 +207,32 @@ functions accept (`PreHashOk`).
 A theorem can be true and say little. Against that:
 
 - **Nothing public is missing.** `check.sh` refuses a public function, method or constant that `Claim` does not mention, unless `check/Theorem.lean` or
-  `translate/translate.sh` excludes it by name. "Not shown" has all of these.
+  `translate/translate.sh` excludes it by name. "Not shown" has all of these. A trait above a trait counts with that trait. And each of the three modules in the
+  claim is made of the crate's functions with nothing around them: code there could answer in their place.
+- **What it rests on has names.** `check/lists.txt` says what the theorem rests on, which functions `Claim.lean` assumes something about, what is public,
+  and what the claim does not name: the destructors and what only they call, what nothing public calls, and the bodies that a trait gives to its methods,
+  which the claim meets as the copy in each implementation. `check.sh` refuses other lists, so a change of them has to be written there, and shows in git.
+- **Lean's own judge says that it is proved.** `lake comparator` holds the theorem against `check/Statement.lean`, which has the claim and no proof: the same
+  statement, and no axiom but the listed ones. Three kernels then replay the proof with all that it uses: Lean's, `lean4lean`, which is written in Lean,
+  and `nanoda`, which is written in Rust.
 - **The assumptions can be met** (`check/Assumptions.lean`). If they contradicted each other, they would prove anything. `check.sh` also refuses a new one
   beside them. One inside the statement about a function would leave a choice, and the next point excludes that.
-- **The claim leaves no choice** (`check/Unique.lean`). Two modules that meet it give the same results, for every input for which the random generator
-  returns, up to the text of an error. "Signing returns the signature or an error" would not get through. So a reader of `Claim.lean` has to ask whether what
-  it says about the functions is right, and not whether it says enough. The public constants (`Constants`) are not part of this.
+- **The claim leaves no choice** (`check/Unique.lean`). Two modules that meet it give the same results for every input, with every random generator, down
+  to the text of an error. "Signing returns the signature or an error" would not get through. So a reader of `Claim.lean` has to ask whether what it says
+  about the functions is right, and not whether it says enough. And "what the algorithm returns" is one thing: no algorithm that the claim names has two
+  results. That comparison cannot see the public constants, nor that a signature is accepted, which follows from the rest. Both are stated there once more,
+  in other words (`constants`, `accepted`), so that a claim that says less about them does not get through either.
 - **`Spec.lean` is a program, too.** A faster form of it, proved equal, gives the results of 471 test vectors of NIST and Wycheproof, and of seven tests of our
   own for limits that these do not show. It also rounds every number below q as in the test of
   [C2SP](https://github.com/C2SP/CCTV/blob/50a8ecf2a220f4c8bdc4f085789b8e85c26829e7/ML-DSA/accumulated/README.md). `./check.sh all` takes 1,298 vectors, and
   the 100 keys and signatures of C2SP for each parameter set. The crate passes the vectors of NIST and Wycheproof as well.
 - **The parts fit together.** That the public key accepts every signature of its private key follows from the rest of the claim, with facts about the
   standard only.
-- **Mistakes are noticed.** `check/selftest.sh` plants 27, in the code, the claim, the proof, the library models and the tests, and each is refused; and 64
-  in `Spec.lean` or its faster form, and each spoils a test. On 29 December 2026, for an earlier version of the proof, 1,564 small changes were tried in
-  `src/`, one at a time. Lean refused 1,415, but it refuses harmless changes too. What counts are the other 149, and an AI agent judged each: it changes no
-  result, or only an assertion, or something that stands under "Not shown" or is assumed. The program for that is not in the repository.
+- **Mistakes are noticed.** `check/selftest.sh all` plants 80, in the code, the claim, the proof, the files of `check/`, the library models and the tests,
+  and each is refused; and 64 in `Spec.lean` or its faster form, and each spoils a test. On 29 December 2026, for an earlier version of the proof, 1,564
+  small changes were tried in `src/`, one at a time. Lean refused 1,415, but it refuses harmless changes too. What counts are the other 149, and an AI
+  agent judged each: it changes no result, or only an assertion, or something that stands under "Not shown" or is assumed. The program for that is not in
+  the repository.
 - **It sees what tests do not.** A `sample_in_ball` that reads one block of SHAKE256 and no more passes all tests of the crate, and with ML-DSA-87 it would
   panic for about one hash in 2⁸⁸. No proof can exist for it, since the claim holds for whatever bytes SHAKE returns.
 
@@ -166,23 +241,26 @@ A theorem can be true and say little. Against that:
 1. `Fips204/Spec.lean` (500 lines): is it FIPS 204? It is no transcription: its head says which algorithms have another form there, and what it takes from
    NIST's list. No test settles the limit of 821 rounds, and the crate's own rules, in the last section. In the pre-hash functions, only our own tests ask
    that a context has at most 255 bytes. Where the tests say little about Algorithms 11 and 21, `check/SpecVectors.lean` has a proof.
-2. `Fips204/Claim.lean` (300 lines): what is assumed about SHAKE, and what is proved. Nothing is assumed about a function of this crate, only about those of
+2. `Fips204/Claim.lean` (350 lines): what is assumed about SHAKE, and what is proved. Nothing is assumed about a function of this crate, only about those of
    `sha3` that it calls: `default`, `update`, `finalize_xof` and `read` of `Shake128` and `Shake256`, and, for secret input, those that hash one block at a
-   time. `check/shake.rs` compares them with a second SHAKE, in pieces of many sizes, and hashes a message of more than 4 GiB.
+   time. `check/lists.txt` has their names. `check/shake.rs` compares them with a second SHAKE, in pieces of many sizes, and hashes a message of more than 4
+   GiB.
 3. `Fips204/Models.lean` and `TypeModels.lean` (300 lines): do these functions of Rust's library and of other crates do what their documentation says?
 4. `translate/` (250 lines): how the Rust source becomes Lean. Aeneas cannot translate `dyn`, so three rules make the functions that use it generic, in a
    copy of the crate. That this changes no result is not proved; the copy passes the same tests as the crate. `consts.py` and `port.py` change what the
    tools put out, and no test of the copy reaches that.
 5. The destructors in `src/` (`impl Drop` and `ZeroizeOnDrop`, in `types.rs` and `helpers.rs`): do they only wipe, and never panic? The same goes for those
    of `sha3` and `zeroize`.
-6. `check.sh`, `check/Theorem.lean`, `check/Assumptions.lean` and, in `check/Unique.lean`, the definition `view` and what `view_eq` states (250 lines): do
-   they ask what this page says? `check/selftest.sh` shows that they can say no. And do `tools/`, `lakefile.lean` and `lake-manifest.json` name the real
-   Lean, mathlib and Aeneas?
+6. `check.sh`, `check/Theorem.lean`, `check/part.py`, `check/Assumptions.lean` and, in `check/Unique.lean` and `check/Xtensa.lean`, the definitions `view`
+   and `Stated` and what `view_eq`, `accepted`, `constants`, `one_result` and `same` state (450 lines): do they ask what this page says?
+   `check/selftest.sh` shows that they can say no. Is `check/Statement.lean` the claim, and are the lists of `check/lists.txt` ones that you accept? And
+   do `tools/`, `lakefile.lean` and `lake-manifest.json` name the real Lean, mathlib and Aeneas?
 
 These have to be read. Beyond that, trust goes to Charon and Aeneas, with Aeneas' own models of Rust's library, to the Rust compiler, and to Lean; and, as
-Lean, mathlib and Aeneas come already compiled, to those who compiled them. Lean checks all the rest, and so does a second kernel, written in Rust: a
-mistake in the other files of `Fips204/` cannot make the claim wrong. They need a reader only against ill will, since Lean runs code from them while it
-compiles.
+Lean, mathlib and Aeneas come already compiled, to those who compiled them. Lean checks all the rest, and two more kernels, one written in Lean and one in
+Rust, check the theorem again with all that it uses: a mistake in the other files of `Fips204/` cannot make the claim wrong. They need a reader only
+against ill will, since Lean runs code from them while it compiles. The proofs in `check/` meet Lean's kernel alone; `check.sh` runs it on
+them once more, since a file can tell Lean to skip it.
 
 ## Fair criticism
 
@@ -208,11 +286,11 @@ compiles.
 | 3.6.2 | a public key or signature of another length is refused | the types: both are arrays of the right length |
 | 3.6.3 | intermediate values are destroyed | the crate. Tested (`tests/wipe.rs`), not proved |
 | 3.6.3 | a seed that is kept is guarded like a private key | the caller |
-| 3.6.4 | no floating-point arithmetic | the crate: the translated code has none; `wipe_registers` only moves floating-point numbers |
+| 3.6.4 | no floating-point arithmetic | the crate: the translated code has none, and Aeneas has no floating-point numbers to translate to; `wipe_registers`, which stays without a body, only moves them |
 | 5.4 | the digest of a pre-hash comes from an approved function that is strong enough for the parameter set, run in a validated cryptographic module | the caller: the crate checks only the OID and the length of the digest (`PreHashOk`, proved) |
 | 6 | the cryptographic module makes the random values itself; functions that take them are only for tests | the caller: the crate offers such functions to everybody (`…_from_seed`, `…_with_seed`) |
 | 7.2 | a private key is decoded only if it comes from a trusted source | the caller. The crate refuses a key whose parts do not fit together (`PrivateKeyOk`, proved) |
-| Appendix C | a limit on a loop is not too low, and always ends in the same error | the crate: signing stops after 821 rounds (proved), always with the same error (tested); the samplers have no limit, as the standard prefers |
+| Appendix C | a limit on a loop is not too low, and always ends in the same error | the crate: signing stops after 821 rounds, always with the same error (both proved; `bottom` in `Claim.lean` has its text); the samplers have no limit, as the standard prefers |
 
 ## Working on the proof
 
@@ -238,26 +316,31 @@ They come from the owner of the crate.
 4. **Whether `Spec.lean` is the standard is for the owner to judge.** Do not change it unless the standard or the crate's rules changed, and then say which
    definitions. No Rust names in it.
 5. **Claim no more than the theorem says.** "Proved" is for Lean, "tested" for the rest. No `sorry`, no `native_decide`, no axiom that states a property,
-   and no new assumption in `Claim.lean`, above all none about the bytes of SHAKE.
+   and no new assumption in `Claim.lean`, above all none about the bytes of SHAKE. What `check/` proves is a `theorem` with a name, never an `example`:
+   Lean keeps nothing of an `example`, so `check/Theorem.lean` could not see a `sorry` in it.
 
 ### Commands
 
 `tools/setup.sh` puts the tools into `.tools` and `.lake` here, where the scripts find them; only the Rust nightly of Charon goes to rustup. It needs 15 GB
-of disk and 8 GB of memory. A second clone needs copies of `.tools` and `.lake/packages`, not links: a build writes there. All commands run in this folder:
+of disk and 8 GB of memory, and `check.sh` needs `bwrap` (the package bubblewrap), in which Lean's judge runs the kernels. A second clone needs copies of
+`.tools` and `.lake/packages`, not links: a build writes there. All commands run in this folder:
 
 ```bash
 ./check.sh                               # the whole question: does the proof hold for this code? 7 minutes; on two threads 17. Change nothing here meanwhile
-./check.sh all                           # the same, with more test vectors: 12 minutes
-check/selftest.sh                        # ./check.sh, and then: does it refuse what is wrong? 12 minutes; with "all", for a release, 17
+./check.sh all                           # the same for a release, with the other builds and more test vectors: half an hour
+check/selftest.sh                        # ./check.sh, and then: does it refuse what is wrong? 14 minutes; with "all", for a release, 42
+COMPARATOR_OPTS=--inadvisably-no-sandbox ./check.sh   # inside a sandbox, where bwrap cannot make another one for the kernels
 translate/translate.sh                   # only translate the crate, to Fips204/Rust: 1 minute, 2 GB of memory. What cargo prints does not matter
 TREE=T translate/translate.sh /tmp/old   # translate the git tree T, or a folder, in place of src/, to /tmp/old, for:
 tools/changed.py /tmp/old                # which definitions are different now? With a part of a name after it: how do they differ?
 TARGET=aarch64-apple-darwin translate/translate.sh /tmp/arm   # translate for another target; diff -r Fips204/Rust /tmp/arm says what is different there
+FEATURES=ml-dsa-65 translate/translate.sh /tmp/65   # translate with other features; "python3 -I check/part.py Fips204/Rust /tmp/65" prints what is no part of the whole
 ONLY=fips204::ntt::ntt_into translate/translate.sh   # does this function translate? Which construct is refused, and where?
 tools/statements.py Code/Ntt             # what a module proves, without the proofs
 . tools/env.sh                           # puts lake into PATH, for:
 lake build Fips204.Code.Ntt              # compile what is out of date, up to this module; without a name, everything (from scratch: half a minute to 2)
-lake env lean --run check/Theorem.lean Fips204.Correct   # after that: is everything public in the claim, and what does the proof rest on? 8 seconds
+lake env lean --run check/Theorem.lean Fips204.Correct Assumptions Models SpecVectors Unique Xtensa > check/lists.txt   # after that: renew the lists, and
+                                         # read what "git diff check/lists.txt" shows. If something is wrong, the file says what, in place of the lists
 lake lean tools/unused.lean              # what does the theorem not need? take_all and written_eq are always in this list
 lake lean x.lean                         # one file, for example a scratch file with "#print axioms fips204.…"
 ```
@@ -271,12 +354,12 @@ lake lean x.lean                         # one file, for example a scratch file 
 | `Fips204/Math/` | facts about the standard; no Rust |
 | `Fips204/Rust/` | the translated crate. `translate/translate.sh` writes it, and git ignores it |
 | `Fips204/Models.lean`, `TypeModels.lean` | functions and types of Rust's library and of other crates that Aeneas does not know, by hand |
-| `Fips204/Claim.lean` | what is assumed, and what is proved: definitions only |
+| `Fips204/Claim.lean` | what is assumed, and what is proved: definitions, and the fact that a call has three outcomes |
 | `Fips204/Lib/` | tools for proofs about code: loops, arrays, bytes, arithmetic, hashing, and code that may not end |
 | `Fips204/Code/` | one theorem for each Rust function |
 | `Fips204/Correct.lean` | the theorem, `correct : Claim` |
 | `translate/` | Rust to Lean |
-| `check/` | what `check.sh` asks beside the proof: does the theorem say what `Claim.lean` says, does that leave out anything public, which axioms are left, can the assumptions be met, does the claim leave a choice, are the library models and SHAKE right, and does `Spec.lean` pass the tests; and `selftest.sh`: does `check.sh` refuse what is wrong? |
+| `check/` | what `check.sh` asks beside the proof: does the claim leave out anything public, which axioms are left, does the crate keep from the heap and from calling itself, and what are the names of all that (`Theorem.lean`, `lists.txt`); does Lean's judge find the claim proved (`Statement.lean`); can the assumptions be met, does the claim leave a choice, are the library models and SHAKE right, does `Spec.lean` pass the tests; are the other builds parts of this one (`part.py`, `Xtensa.lean`); and `selftest.sh`: does `check.sh` refuse what is wrong? |
 | `tools/` | setup, and small helpers for a change |
 
 A fact that mentions no Rust goes to `Math/`: there it is short, and it survives a new translation. A proof in `Code/` steps through the code, turns each
@@ -353,15 +436,19 @@ Every statement about arithmetic has two halves: a bound, which the caller needs
 | another version of a dependency | `translate/versions.lock` |
 | a new public function | `Claim.lean`: `Api`, its three instances, `ModuleCorrect`; `Correct.lean`: a field of `Module`, and `by_module`; `check/Unique.lean`: `view`. If it handles a secret, `../tests/wipe.rs` needs it too, and no check asks for that |
 | a new public constant | `Constants` in `Claim.lean` |
+| a function or a closure more or less, another name, a library function that was not called before | `check/lists.txt`, when step 3 asks for it: renew it ([Commands](#commands)) and read what has changed in it |
+| `mont_reduce` or `upper_halves` | also `check/Xtensa.lean`: the copies of the two as Xtensa has them, the proof about them, and `Stated` if `mont_reduce_spec` says something else |
 | a `cfg` that asks for something new | "Other builds" on this page, and the list in `check.sh` |
-| another result, or another order of checks | first the owner's decision: the claim changes, perhaps `Spec.lean` too |
+| a `cfg` for a feature or a target inside a function | if it changes a build that `./check.sh all` translates, that build is no part of the whole any more, and is refused: see "One build only" below. For the other builds under "Not shown", such as `dudect`, nothing is asked |
+| an `extern crate`, or a function that calls itself | `check.sh` refuses both: the translation would not show memory or stack that runs out, and the claim would say too much. First the owner's decision |
+| another result, another text of an error, or another order of checks | first the owner's decision: the claim changes, perhaps `Spec.lean` too. The texts are in `bottom`, `preHashError`, `LoadError`, `Signs` and `ModuleCorrect` |
 
 Take the tree T that the example run names: `src/` as it was proved.
 
 1. **Read the change:** `git diff T HEAD:src`, and `git diff HEAD -- ../src` for what is not committed: the scripts take the files as they are. Sort it:
    comments; constants; code moved or renamed; changed code; new functions. Some changes do not show in the translation, so look for them here: in
    `wipe_registers`, which has no body there; in `clone_from`, `==` and debug printing of keys, which it leaves out; in a `debug_assert!` or a `const`
-   assertion; in code behind a `cfg` that is off with the default features on the three targets of `check.sh`; and in a destructor (`impl Drop`), which may
+   assertion; in code behind a `cfg` that is off in every build that `check.sh` translates; and in a destructor (`impl Drop`), which may
    only wipe: the translation does not say that a value is dropped.
 2. **Translate** the old code, `TREE=T translate/translate.sh /tmp/old`, and the new, `translate/translate.sh`. Compile the new at once,
    `lake build Fips204.Rust.Funs`: some output does not type-check, though Aeneas does not complain. If one of the two stops, find out what is refused
@@ -374,8 +461,9 @@ Take the tree T that the example run names: `src/` as it was proved.
      Code that samples at another time than the standard, or with a limit, makes it false, though every test passes: a `verify` that rejects a bad z before
      it samples; a public key that expands its matrix when it is loaded; a buffer of fixed length for the bytes of SHAKE, however rarely it runs out. Then
      the owner decides: the old code in `src/`, or a weaker claim, there and on this page.
-   - **One target only.** If only the translation for Arm is another one, the crate, or a library that it calls, has got code for one target. Then the owner
-     decides too: the same code for all, or one target less in `check.sh` and on this page.
+   - **One build only.** If the translation for another target is another one, or that with other features is no part of the whole, the crate, or a library
+     that it calls, has got code for one build. Then the owner decides too: the same code for all; one build less in `check.sh` and on this page; or, for a
+     single function, a copy of its other form with a proof of its own, as `check/Xtensa.lean` has for `mont_reduce`.
    - **A new function** of a module goes into `Api` and `ModuleCorrect` in `Claim.lean`; a method of `Signer` into `Signs`, and into `Accepts` if it signs;
      one of `Verifier` into `Verifies`. What is not to be proved goes under [Not shown](#not-shown), and into `notShown` in `check/Theorem.lean` or, if
      Aeneas refuses it, into `--exclude` in `translate.sh`. `check.sh` refuses it until then, and a new destructor too. In `check/Unique.lean` it goes into
@@ -385,11 +473,12 @@ Take the tree T that the example run names: `src/` as it was proved.
 4. **Repair from the leaves up.** A proof breaks at the first statement that differs; read the new function next to the old one, not the error alone. For
    code that moved into a new function, give that function a theorem of its own and use it. **If a proof resists, the code may be wrong:** look for an input
    that shows it, and report that first. In the end remove what the new code no longer needs (`tools/unused.lean`).
-5. **Check:** `./check.sh`. In a fresh clone, and after an update of a tool: `check/selftest.sh`. Before a release: `check/selftest.sh all`. A new question
-   in `check.sh` needs a wrong answer there, and a new rule in `translate/` has to be tried on code that it must leave alone. If `src/` has changed for the
-   sake of the proof, the crate's own checks come next (rule 1).
-6. **Bring this page up to date:** the tree in the example run, and its output, by a new run; the claims; the tables. A change of this page alone needs no
-   run. In the commit message: what changed in `Spec.lean`, `Claim.lean`, the models and `translate/`, since these have to be read again.
+5. **Check:** `./check.sh`. In a fresh clone, and after an update of a tool: `check/selftest.sh`. Before a release: `check/selftest.sh all`. When step 3 finds
+   other lists than `check/lists.txt` has, renew that file and read its diff: a new item without a body, or a function that the claim no longer reaches,
+   has to be meant. A new question in `check.sh` needs a wrong answer there, and a new rule in `translate/` has to be tried on code that it must leave
+   alone. If `src/` has changed for the sake of the proof, the crate's own checks come next (rule 1).
+6. **Bring this page up to date:** the tree in the example run, and its output, by a new run with `all`; the claims; the tables. A change of this page
+   alone needs no run. In the commit message: what changed in `Spec.lean`, `Claim.lean`, the models and `translate/`, since these have to be read again.
 
 ### An example of a change
 
@@ -541,11 +630,11 @@ They belong together; do not mix them.
 |---|---|---|
 | Aeneas and its Lean library, with Charon 0.1.343 | nightly-2026.12.24-e70d34e | `tools/env.sh`, with the checksum in `tools/setup.sh`; the same commit in `lakefile.lean` |
 | the Rust nightly that Charon drives | nightly-2026-11-25 | that release of Aeneas, in `rust-toolchain`; `setup.sh` reads it there |
-| Lean, with the second kernel and what exports to it | 4.36.0 | `lean-toolchain` |
+| Lean, with its judge, the two other kernels and what exports to them | 4.36.0 | `lean-toolchain` |
 | mathlib and other Lean libraries | v4.36.0, … | `lake-manifest.json` |
 | the crates in the translation | | `translate/versions.lock` |
 
-Step 6 of `check.sh` runs the tests with your default Rust.
+Step 6 of `check.sh` runs the tests with your default Rust, and says which that is.
 
 A newer Aeneas means new values in the first four rows, as that release wants them. Then come `tools/setup.sh` and `check/selftest.sh`, and a look at
 `consts.py`, `port.py` and the models, since it may do some of that itself. Nobody has done this yet. Should this release of Aeneas be gone one day, build

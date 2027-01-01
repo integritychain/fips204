@@ -109,15 +109,18 @@ theorem low_byte_i32 (x : Std.I32) (h : 0 ≤ x.val ∧ x.val < 256) :
   rw [BitVec.toInt_eq_toNat_cond] at hx
   have hn := x.bv.isLt
   exact ⟨b, by omega, h'⟩
-/-- on a 64-bit target -/
+theorem usizeBytes_val : usizeBytes.val = System.Platform.numBits / 8 := by
+  have e : usizeBytes.val = (System.Platform.numBits / 8) % 2^System.Platform.numBits := BitVec.toNat_ofNat ..
+  rw [e]; rcases System.Platform.numBits_eq with h | h <;> rw [h] <;> norm_num
+@[simp, scalar_tac usizeBytes] theorem usizeBytes_pos : 0 < usizeBytes.val := by
+  rw [usizeBytes_val]; rcases System.Platform.numBits_eq with h | h <;> rw [h] <;> decide
 theorem low_byte_usize (x : Std.Usize) (h : x.val < 256) :
     ∃ b : Std.U8, b.val = x.val ∧ Array.index_usize (core.num.Usize.to_le_bytes x) 0#usize = ok b := by
-  obtain ⟨b, e, h'⟩ := low_byte (w := 56) (core.num.Usize.to_le_bytes x) (UScalar.cast .U64 x : Std.U64).bv
-    (by simp [core.num.Usize.to_le_bytes, core.num.U64.to_le_bytes])
-  have hx : (UScalar.cast .U64 x : Std.U64).val = x.val := by
-    rw [UScalar.cast_val_eq]; exact Nat.mod_eq_of_lt (lt_trans h (by decide))
-  have e : b.val = (UScalar.cast .U64 x : Std.U64).val % 256 := e
-  exact ⟨b, by omega, h'⟩
+  refine ⟨⟨BitVec.ofNat _ x.val⟩, (BitVec.toNat_ofNat ..).trans (Nat.mod_eq_of_lt h), ?_⟩
+  have e : (core.num.Usize.to_le_bytes x)[0#usize]? = some ⟨BitVec.ofNat _ x.val⟩ := by
+    show (core.num.Usize.to_le_bytes x).val[0]? = _
+    simp [core.num.Usize.to_le_bytes, Array.make, Array.from_val]
+  unfold Array.index_usize; rw [e]
 
 /-! ### Ranges and lengths -/
 

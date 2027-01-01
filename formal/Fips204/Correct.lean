@@ -31,7 +31,7 @@ theorem key_gen_draw {R : Type} (I : rand_core.CryptoRngCore R) {K L PK : Std.Us
 /-- whichever way it was made, some seed gives it -/
 theorem Makes.seed {T : Type} {valid : Prop} {seeded : Std.Array Std.U8 32#usize → Result (core.result.Result T Str)}
     {random : ∀ {R : Type}, rand_core.CryptoRngCore R → R → Result (core.result.Result T Str × R)} {os : Result (core.result.Result T Str)} {σ : T}
-    (h : Makes seeded random os σ) (d : ∀ {R : Type} (I : rand_core.CryptoRngCore R), Draws valid I (random I) seeded)
+    {text : Str} (h : Makes seeded random os σ) (d : ∀ {R : Type} (I : rand_core.CryptoRngCore R), Draws valid I (random I) seeded text)
     (ho : os = (do let (r, _) ← random Os (); ok r)) : ∃ rnd, seeded rnd = ok (.Ok σ) := by
   obtain h | ⟨R, I, rng, rng', h⟩ | h := h
   · exact h
@@ -58,8 +58,8 @@ structure Module (p : Params) {KG : Type} {K L PK SK SIG : Std.Usize} (api : Api
   keyArgs : KeyArgs p K L PK SK η
   args : Args p K L LD W1 SIG β γ1 γ2 ω τ
   keygen_from_seed : ∀ ξ, api.keygen.keygen_from_seed ξ = ml_dsa.key_gen_internal false K L PK η ξ
-  keygen_with_rng : ∃ m, ∀ {R : Type} (I : rand_core.CryptoRngCore R) rng, api.keygen.try_keygen_with_rng I rng =
-    draw I.RngCoreInst m rng fun ξ => (do let r ← ml_dsa.key_gen_internal false K L PK η ξ; ok (.Ok r))
+  keygen_with_rng : ∀ {R : Type} (I : rand_core.CryptoRngCore R) rng, api.keygen.try_keygen_with_rng I rng =
+    draw I.RngCoreInst (toStr "KeyGen: Random number generator failed") rng fun ξ => (do let r ← ml_dsa.key_gen_internal false K L PK η ξ; ok (.Ok r))
   keygen_with_os : api.keygen.try_keygen = traits.KeyGen.try_keygen.default api.keygen
   keygen_free : api.try_keygen = api.keygen.try_keygen ∧
     ∀ {R : Type} (I : rand_core.CryptoRngCore R) rng, api.try_keygen_with_rng I rng = api.keygen.try_keygen_with_rng I rng
@@ -101,14 +101,10 @@ theorem module_correct (hS : IsShake H G) (hW : IsShakeWiped H) {p : Params} (hp
     obtain ⟨⟨a, b⟩, e, g1, g2⟩ := ex_ok ((key_gen_internal_sim hS hW hp U ξ).total e)
     obtain ⟨A, hA, e1, -, h2⟩ := generated_agree hp h
     exact ⟨a, b, (c.keygen_from_seed ξ).trans e, hpub g1, by rw [← e1]; exact hpriv g2 hA h2.2 (generated_ok hp h)⟩
-  · intro ξ r e
-    obtain ⟨⟨pk, sk⟩, h, -⟩ := dspec_of (key_gen_internal_sim hS hW hp U ξ).part ((c.keygen_from_seed ξ).symm.trans e)
-    exact ⟨pk, sk, h⟩
-  · intro ξ e; rw [c.keygen_from_seed]; exact (key_gen_internal_sim hS hW hp U ξ).safe e
+  · intro ξ h; rw [c.keygen_from_seed]; exact (key_gen_internal_sim hS hW hp U ξ).endless h
   · intro R I
-    obtain ⟨m, e⟩ := c.keygen_with_rng
-    have := draw_draws I m fun ξ => (do let r ← ml_dsa.key_gen_internal false K L PK η ξ; ok (.Ok r))
-    rw [show api.keygen.try_keygen_with_rng I = _ from funext (e I)]
+    have := draw_draws I (toStr "KeyGen: Random number generator failed") fun ξ => (do let r ← ml_dsa.key_gen_internal false K L PK η ξ; ok (.Ok r))
+    rw [show api.keygen.try_keygen_with_rng I = _ from funext (c.keygen_with_rng I)]
     simpa only [c.keygen_from_seed] using this
   · rw [c.keygen_with_os, ← system_os]; rfl
   · exact c.keygen_free
@@ -134,23 +130,20 @@ theorem module_correct (hS : IsShake H G) (hW : IsShakeWiped H) {p : Params} (hp
     obtain ⟨r, e1, hr⟩ := ex_ok ((load b).total e)
     cases r with
     | Ok key => exact absurd hr.1 (by simp)
-    | Err m => exact ⟨m, (c.load_private b).trans e1⟩
-  · intro b r e
-    obtain ⟨a, h, -⟩ := dspec_of (load b).part ((c.load_private b).symm.trans e)
-    exact ⟨a, h⟩
-  · intro b e; rw [c.load_private]; exact (load b).safe e
+    | Err m => exact ⟨m, (c.load_private b).trans e1, hr.2⟩
+  · intro b h; rw [c.load_private]; exact (load b).endless h
   · intro sk pk key pubkey h h'
     refine ⟨fun message ctx σ e => ?_, fun message ctx σ e => ?_, fun digest ctx oid σ e => ?_⟩
     · obtain ⟨rnd, e⟩ := e.seed (h.signs.sign_with_rng · message ctx) (h.signs.sign_with_os message ctx)
-      exact (h'.verifies.verify _ _ _ _).mpr (MLDSA_sign_verifies hp (hlen h) h.passes h.belongs ((h.signs.sign _ _ _).of_ok e))
+      exact (h'.verifies.verify _ _ _).returns _ (MLDSA_sign_verifies hp (hlen h) h.passes h.belongs ((h.signs.sign _ _ _).of_ok e))
     · obtain ⟨rnd, e⟩ := e.seed (h.signs.multipart_sign_with_rng · message ctx) (h.signs.multipart_sign_with_os message ctx)
-      exact (h'.verifies.multipart_verify _ _ _ _).mpr
+      exact (h'.verifies.multipart_verify _ _ _).returns _
         (MLDSA_sign_verifies hp (hlen h) h.passes h.belongs ((h.signs.multipart_sign _ _ _).of_ok e))
     · obtain ⟨rnd, e⟩ := e.seed (h.signs.hash_sign_with_rng · digest ctx oid) (h.signs.hash_sign_with_os digest ctx oid)
       by_cases ho : PreHashOk (bytes oid.val) (bytes digest.val)
-      · exact (h'.verifies.hash_verify _ _ _ _ ho _).mpr
+      · exact (h'.verifies.hash_verify _ _ _ _ ho).returns _
           (HashMLDSA_sign_verifies hp (hlen h) h.passes h.belongs ((h.signs.hash_sign _ _ _ _ ho).of_ok e))
-      · obtain ⟨m, e'⟩ := h.signs.hash_error rnd _ ctx _ ho
+      · have e' := h.signs.hash_error rnd _ ctx _ ho
         rw [e] at e'; simp at e'
   · exact ⟨fun key => (c.clone_public key).trans (clone_public key), fun key => (c.clone_private key).trans (clone_private key)⟩
 
@@ -183,8 +176,7 @@ local elab "open_method" : tactic => liftMetaTactic1 fun g => do
   g.replaceTargetDefEq (← mkEq (← deltaExpand (← whnfR a) ofModule) b)
 
 /-- the methods that sign: they check their input, ask the generator, and go on -/
-local macro "open_sign" m:str : tactic => `(tactic| (
-  refine ⟨toStr "ML-DSA.Sign: random number generator failed", toStr $m, fun I key rng a ctx => ?_⟩
+local macro "open_sign" : tactic => `(tactic| (
   intros
   open_method
   unfold draw
@@ -205,7 +197,7 @@ local macro "by_module" : term => `({
   keyArgs := by constructor <;> decide +kernel
   args := by constructor <;> decide +kernel
   keygen_from_seed _ := by open_method; rw [wipe_after_]
-  keygen_with_rng := ⟨_, fun I rng => Eq.trans (by open_method; rw [wipe_after_]; tidy; exact Std.bind_pure _) (key_gen_draw I rng _)⟩
+  keygen_with_rng := fun I rng => Eq.trans (by open_method; rw [wipe_after_]; tidy; exact Std.bind_pure _) (key_gen_draw I rng _)
   keygen_with_os := rfl
   keygen_free := ⟨rfl, fun _ _ => rfl⟩
   load_public _ := by open_method; rfl
@@ -222,7 +214,7 @@ local macro "by_module" : term => `({
   hash_verify _ _ _ _ _ := by
     open_method
     simp only [wipe_after_, numbers, lift, take_all, bind_ok, uncurry_apply_pair, Std.bind_assoc, from_bool, Std.bind_pure]; rfl
-  signs := ⟨by open_sign "ML-DSA.Sign: ctx too long", by open_sign "HashML-DSA.Sign: ctx too long"⟩
+  signs := ⟨by open_sign, by open_sign⟩
   signs_default := by constructor <;> intros <;> rfl })
 
 -- calls of these functions are compared by their arguments; a wrong one is then an error at once, not a timeout

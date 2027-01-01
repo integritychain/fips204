@@ -8,8 +8,10 @@ public import Fips204.Rust.Funs
 the library models in `Models.lean` and `TypeModels.lean`.
 
 `f x = ok r` says that the call `f(x)` returns r: it does not panic, and it ends. If the Rust function returns a `Result` of its own, r is `.Ok v` or `.Err e`.
-`f x = fail e` says that it panics.
+`f x = fail e` says that it panics, and `f x = div` that it never ends. A call has one of these three outcomes (`outcomes`). `toStr "…"` is the text of an error.
 `f x ⦃ r => P r ⦄` says that `f x` returns some r, and that P r holds. `f · y` is the function that takes x to `f x y`.
+`g.Returns c` says that the algorithm g of `Spec.lean` ends with the result c. Some algorithms have loops that need not end; none of those here has two
+results (`one_result` in `check/Unique.lean`).
 `_root_.sha3` is the crate `sha3`. Without `_root_`, a module `sha3` of fips204 itself would come first, if there were one.
 -/
 @[expose] public section
@@ -22,6 +24,15 @@ def bytes (s : List Std.U8) : List ℕ := s.map (·.val)
 
 /-- the bytes of several slices, one slice after another -/
 def join (parts : Slice (Slice Std.U8)) : List ℕ := parts.val.flatMap fun s => bytes s.val
+
+/-- a call returns, panics, or never ends -/
+theorem outcomes {T : Type} (r : Result T) : (∃ v, r = ok v) ∨ (∃ e, r = fail e) ∨ r = div := by
+  cases r using Result.cases with
+  | ret v => exact .inl ⟨v, rfl⟩
+  | vis i k =>
+    cases i with
+    | fail e => exact .inr (.inl ⟨e, by rw [Result.fail_eq_vis]; congr 1; funext x; exact x.elim⟩)
+  | div => exact .inr (.inr rfl)
 
 /-! ## Assumed: SHAKE
 
@@ -95,58 +106,70 @@ def IsShakeWiped (H : List ℕ → ℕ → ℕ) : Prop :=
 
 /-! ## Proved: verifying -/
 
-/-- **What is proved** of a loaded key and the methods of `Verifier`: they return b exactly when the algorithm of FIPS 204
-    returns b, for every message, signature and context. So where the algorithm ends, the method returns its answer and
-    does not panic; and it returns only there. `pk` is the byte string that the key was loaded from. -/
+/-- `call` does what the algorithm `alg` does: it returns what `alg` returns, and where `alg` does not end, it does not end. So it never panics. -/
+structure Does {T : Type} (call : Result T) (alg : Run T) : Prop where
+  returns : ∀ b, alg.Returns b → call = ok b
+  endless : (∀ b, ¬ alg.Returns b) → call = div
+
+/-- **What is proved** of a loaded key and the methods of `Verifier`: they do what the algorithm of FIPS 204 does, for every message, signature and
+    context. `pk` is the byte string that the key was loaded from. -/
 structure Verifies (p : Params) (H G : List ℕ → ℕ → ℕ) (pk : List ℕ) {K L SIG : Std.Usize}
     (V : traits.Verifier (types.PublicKey K L) (Std.Array Std.U8 SIG)) (key : types.PublicKey K L) : Prop where
   /-- Algorithm 3 -/
-  verify : ∀ message sig ctx b, V.verify key message sig ctx = ok b ↔
-    (MLDSA_Verify p H G pk (bytes message.val) (bytes sig.val) (bytes ctx.val)).Returns b
+  verify : ∀ message sig ctx, Does (V.verify key message sig ctx) (MLDSA_Verify p H G pk (bytes message.val) (bytes sig.val) (bytes ctx.val))
   /-- Algorithm 3, for a message in parts -/
-  multipart_verify : ∀ message sig ctx b, V.multipart_verify key message sig ctx = ok b ↔
-    (MLDSA_Verify p H G pk (join message) (bytes sig.val) (bytes ctx.val)).Returns b
+  multipart_verify : ∀ message sig ctx, Does (V.multipart_verify key message sig ctx)
+    (MLDSA_Verify p H G pk (join message) (bytes sig.val) (bytes ctx.val))
   /-- Algorithm 5, for an OID and digest that pass the crate's checks (`PreHashOk`) -/
-  hash_verify : ∀ digest sig ctx oid, PreHashOk (bytes oid.val) (bytes digest.val) → ∀ b,
-    V.hash_verify key digest sig ctx oid = ok b ↔
-      (HashMLDSA_Verify p H G pk (bytes oid.val) (bytes digest.val) (bytes sig.val) (bytes ctx.val)).Returns b
+  hash_verify : ∀ digest sig ctx oid, PreHashOk (bytes oid.val) (bytes digest.val) →
+    Does (V.hash_verify key digest sig ctx oid) (HashMLDSA_Verify p H G pk (bytes oid.val) (bytes digest.val) (bytes sig.val) (bytes ctx.val))
   /-- any other OID and digest are rejected -/
   hash_reject : ∀ digest sig ctx oid, ¬ PreHashOk (bytes oid.val) (bytes digest.val) →
     V.hash_verify key digest sig ctx oid = ok false
-  /-- the three never panic, not even where the algorithm does not end -/
-  no_panic : ∀ message parts digest sig ctx oid e, V.verify key message sig ctx ≠ fail e ∧
-    V.multipart_verify key parts sig ctx ≠ fail e ∧ V.hash_verify key digest sig ctx oid ≠ fail e
 
 /-! ## Proved: signing -/
 
-/-- a call returns the signature that an algorithm returns, and an error when the algorithm returns `none` -/
-structure SignsAs {SIG : Std.Usize} (call : Result (core.result.Result (Std.Array Std.U8 SIG) Str)) (alg : Run (Option (List ℕ))) : Prop where
+/-- a call returns the signature that an algorithm returns, and the error `text` when the algorithm returns `none`. Where the algorithm does not end, it
+    does not end. So it never panics. -/
+structure SignsAs {SIG : Std.Usize} (call : Result (core.result.Result (Std.Array Std.U8 SIG) Str)) (alg : Run (Option (List ℕ))) (text : Str) : Prop where
   signature : ∀ σ', alg.Returns (some σ') → ∃ σ, call = ok (.Ok σ) ∧ bytes σ.val = σ'
-  error : alg.Returns none → ∃ m, call = ok (.Err m)
-  /-- the call returns only in these two cases, … -/
-  returns : ∀ r, call = ok r → ∃ o, alg.Returns o
-  /-- … and never panics -/
-  no_panic : ∀ e, call ≠ fail e
+  error : alg.Returns none → call = ok (.Err text)
+  endless : (∀ o, ¬ alg.Returns o) → call = div
+
+/-- The text when Algorithm 2 or 4 returns ⊥. Either the context is too long, which the two say in their own words (`long`). Or there is no signature
+    after 821 rounds: then the text is always the same, as Appendix C asks. -/
+def bottom (ctx : Slice Std.U8) (long : Str) : Str := if ctx.val.length ≤ 255 then toStr "ML-DSA.Sign: too many attempts" else long
+
+/-- the text for an OID and digest that `PreHashOk` refuses: it names the first of the crate's checks that fails -/
+def preHashError (oid digest : List ℕ) : Str :=
+  if oid = [] then toStr "HashML-DSA.Sign: OID is empty"
+  else if ¬ (3 ≤ oid.length ∧ oid.getD 0 0 = 0x06 ∧ oid.getD 1 0 < 0x80 ∧ oid.getD 1 0 = oid.length - 2) then toStr "HashML-DSA.Sign: OID is not DER encoded"
+  else if digest.length > 1024 then toStr "Hash of message is too long, should not be more than 1KiB"
+  else if (preHash.lookup oid).isSome then toStr "HashML-DSA.Sign: digest length does not match the OID"
+  else toStr "HashML-DSA.Sign: digest is empty"
 
 /-- the buffer that the crate hands to a random number generator -/
 noncomputable abbrev zeros32 : Std.Array Std.U8 32#usize := Std.Array.repeat 32#usize 0#u8
-/-- asked for 32 bytes, the generator `rng` succeeds: the buffer then holds `rnd`, and the generator's state is `rng'` -/
+/-- the crate asks the generator `rng` for 32 bytes -/
+noncomputable abbrev ask {R : Type} (I : rand_core.CryptoRngCore R) (rng : R) := I.RngCoreInst.try_fill_bytes rng (Array.to_slice zeros32)
+/-- The generator succeeds: the buffer then holds `rnd`, and the generator's state is `rng'`. In Rust the buffer keeps its length of 32. Its type here
+    allows another length; the crate would then find the buffer as it was, with 32 zero bytes (`Array.from_slice`). -/
 def Fills {R : Type} (I : rand_core.CryptoRngCore R) (rng rng' : R) (rnd : Std.Array Std.U8 32#usize) : Prop :=
-  ∃ s, I.RngCoreInst.try_fill_bytes rng (Array.to_slice zeros32) = ok (.Ok (), rng', s) ∧ Array.from_slice zeros32 s = rnd
-/-- asked for 32 bytes, the generator `rng` returns an error -/
-def Fails {R : Type} (I : rand_core.CryptoRngCore R) (rng rng' : R) : Prop :=
-  ∃ e s, I.RngCoreInst.try_fill_bytes rng (Array.to_slice zeros32) = ok (.Err e, rng', s)
+  ∃ s, ask I rng = ok (.Ok (), rng', s) ∧ Array.from_slice zeros32 s = rnd
+/-- the generator returns an error -/
+def Fails {R : Type} (I : rand_core.CryptoRngCore R) (rng rng' : R) : Prop := ∃ e s, ask I rng = ok (.Err e, rng', s)
 
-/-- `random` is `seeded` on the 32 bytes that the generator writes, and an error when the generator fails. `valid` is what is
+/-- `random` asks the generator once, and does as the generator does. On the 32 bytes that the generator writes it is `seeded`; it returns the error `text`
+    when the generator returns an error; it panics when the generator panics, and it never ends when the generator never ends. `valid` is what is
     checked before the generator is asked. -/
 structure Draws {T R : Type} (valid : Prop) (I : rand_core.CryptoRngCore R) (random : R → Result (core.result.Result T Str × R))
-    (seeded : Std.Array Std.U8 32#usize → Result (core.result.Result T Str)) : Prop where
+    (seeded : Std.Array Std.U8 32#usize → Result (core.result.Result T Str)) (text : Str) : Prop where
   drawn : valid → ∀ rng rng' rnd, Fills I rng rng' rnd → random rng = (do let r ← seeded rnd; ok (r, rng'))
-  failed : valid → ∀ rng rng', Fails I rng rng' → ∃ m, random rng = ok (.Err m, rng')
-  /-- it returns only in these two cases -/
-  returned : valid → ∀ rng r, random rng = ok r → ∃ rng', (∃ rnd, Fills I rng rng' rnd) ∨ Fails I rng rng'
-  /-- for other input an error; the generator is not asked, and its state stays -/
-  refused : ¬ valid → ∀ rng, ∃ m, random rng = ok (.Err m, rng)
+  failed : valid → ∀ rng rng', Fails I rng rng' → random rng = ok (.Err text, rng')
+  panics : valid → ∀ rng e, ask I rng = fail e → random rng = fail e
+  hangs : valid → ∀ rng, ask I rng = div → random rng = div
+  /-- for other input the generator is not asked, and its state stays: the result is what `seeded` returns, which is then the same for all 32 bytes -/
+  refused : ¬ valid → ∀ rng rnd, random rng = (do let r ← seeded rnd; ok (r, rng))
 
 /-- The random number generator of the operating system: `OsRng` of the crate `rand_core`. Nothing is known about it. fips204 calls only its
     `try_fill_bytes`, so only that is in the translation; the other methods are filled in from fips204's own `SystemRng`, where they panic. -/
@@ -158,25 +181,27 @@ structure Signs (p : Params) (H G : List ℕ → ℕ → ℕ) (sk : List ℕ) {K
     (S : traits.Signer (types.PrivateKey K L) (Std.Array Std.U8 SIG) (types.PublicKey K L)) (key : types.PrivateKey K L) : Prop where
   /-- Algorithm 2, where the caller gives the random bytes -/
   sign : ∀ rnd message ctx, SignsAs (S.try_sign_with_seed key rnd message ctx)
-    (MLDSA_Sign p H G 821 sk (bytes message.val) (bytes ctx.val) (bytes rnd.val))
+    (MLDSA_Sign p H G 821 sk (bytes message.val) (bytes ctx.val) (bytes rnd.val)) (bottom ctx (toStr "ML-DSA.Sign: ctx too long"))
   /-- … and for a message in parts -/
   multipart_sign : ∀ rnd message ctx, SignsAs (S.try_multipart_sign_with_seed key rnd message ctx)
-    (MLDSA_Sign p H G 821 sk (join message) (bytes ctx.val) (bytes rnd.val))
+    (MLDSA_Sign p H G 821 sk (join message) (bytes ctx.val) (bytes rnd.val)) (bottom ctx (toStr "ML-DSA.Sign: ctx too long"))
   /-- Algorithm 4, for an OID and digest that pass the crate's checks (`PreHashOk`) -/
   hash_sign : ∀ rnd digest ctx oid, PreHashOk (bytes oid.val) (bytes digest.val) →
     SignsAs (S.try_hash_sign_with_seed key rnd digest ctx oid)
       (HashMLDSA_Sign p H G 821 sk (bytes oid.val) (bytes digest.val) (bytes ctx.val) (bytes rnd.val))
-  /-- any other OID and digest give an error -/
-  hash_error : ∀ rnd digest ctx oid, ¬ PreHashOk (bytes oid.val) (bytes digest.val) →
-    ∃ m, S.try_hash_sign_with_seed key rnd digest ctx oid = ok (.Err m)
+      (bottom ctx (toStr "HashML-DSA.Sign: ctx too long"))
+  /-- any other OID and digest give an error; the context is checked first -/
+  hash_error : ∀ rnd digest ctx oid, ¬ PreHashOk (bytes oid.val) (bytes digest.val) → S.try_hash_sign_with_seed key rnd digest ctx oid =
+    ok (.Err (if ctx.val.length ≤ 255 then preHashError (bytes oid.val) (bytes digest.val) else toStr "HashML-DSA.Sign: ctx too long"))
   /-- the same three, with the caller's random number generator -/
-  sign_with_rng : ∀ {R : Type} (I : rand_core.CryptoRngCore R) message ctx,
-    Draws (ctx.val.length ≤ 255) I (S.try_sign_with_rng I key · message ctx) (S.try_sign_with_seed key · message ctx)
-  multipart_sign_with_rng : ∀ {R : Type} (I : rand_core.CryptoRngCore R) message ctx,
-    Draws (ctx.val.length ≤ 255) I (S.try_multipart_sign_with_rng I key · message ctx) (S.try_multipart_sign_with_seed key · message ctx)
+  sign_with_rng : ∀ {R : Type} (I : rand_core.CryptoRngCore R) message ctx, Draws (ctx.val.length ≤ 255) I
+    (S.try_sign_with_rng I key · message ctx) (S.try_sign_with_seed key · message ctx) (toStr "ML-DSA.Sign: random number generator failed")
+  multipart_sign_with_rng : ∀ {R : Type} (I : rand_core.CryptoRngCore R) message ctx, Draws (ctx.val.length ≤ 255) I
+    (S.try_multipart_sign_with_rng I key · message ctx) (S.try_multipart_sign_with_seed key · message ctx)
+    (toStr "ML-DSA.Sign: random number generator failed")
   hash_sign_with_rng : ∀ {R : Type} (I : rand_core.CryptoRngCore R) digest ctx oid,
     Draws (ctx.val.length ≤ 255 ∧ PreHashOk (bytes oid.val) (bytes digest.val)) I (S.try_hash_sign_with_rng I key · digest ctx oid)
-      (S.try_hash_sign_with_seed key · digest ctx oid)
+      (S.try_hash_sign_with_seed key · digest ctx oid) (toStr "ML-DSA.Sign: random number generator failed")
   /-- … and with that of the operating system -/
   sign_with_os : ∀ message ctx, S.try_sign key message ctx = (do let (r, _) ← S.try_sign_with_rng Os key () message ctx; ok r)
   multipart_sign_with_os : ∀ message ctx, S.try_multipart_sign key message ctx =
@@ -198,6 +223,12 @@ structure Api (KG : Type) (K L PK SK SIG : Std.Usize) where
   try_keygen_with_rng {R : Type} : rand_core.CryptoRngCore R → R → Result (core.result.Result (types.PublicKey K L × types.PrivateKey K L) Str × R)
   clone_public : types.PublicKey K L → Result (types.PublicKey K L)
   clone_private : types.PrivateKey K L → Result (types.PrivateKey K L)
+
+/-- the text for a private key that `PrivateKeyOk` refuses: it names the first of the three checks that fails. A is the matrix of the key. -/
+def LoadError (p : Params) (G : List ℕ → ℕ → ℕ) (sk : List ℕ) (m : Str) : Prop :=
+  (¬ InRange p sk → m = toStr "Alg 25: s1 or s2 out of range") ∧ (InRange p sk → ∀ A, (ExpandA p G (skRho sk)).Returns A →
+    ((∃ i < p.k, ∃ n < 256, skDecodeT0 p sk i n ≠ skT0 p A sk i n) → m = toStr "Alg 25: t0 does not match s1 and s2") ∧
+    ((∀ i < p.k, ∀ n < 256, skDecodeT0 p sk i n = skT0 p A sk i n) → m = toStr "Alg 25: tr does not match the public key"))
 
 section
 variable {KG : Type} {K L PK SK SIG : Std.Usize} (p : Params) (H G : List ℕ → ℕ → ℕ) (api : Api KG K L PK SK SIG)
@@ -240,14 +271,12 @@ structure ModuleCorrect : Prop where
   /-- `keygen_from_seed` is Algorithm 6: where the algorithm returns a pair of keys, it returns the objects for them, … -/
   keygen_from_seed : ∀ (ξ : Std.Array Std.U8 32#usize) pk sk, (KeyGen_internal p H G (bytes ξ.val)).Returns (pk, sk) →
     ∃ a b, api.keygen.keygen_from_seed ξ = ok (a, b) ∧ IsPublicKey p H G api pk a ∧ IsPrivateKey p H G api sk pk b
-  /-- … it returns only then, and never panics -/
-  keygen_returns : ∀ (ξ : Std.Array Std.U8 32#usize) r, api.keygen.keygen_from_seed ξ = ok r →
-    ∃ pk sk, (KeyGen_internal p H G (bytes ξ.val)).Returns (pk, sk)
-  keygen_no_panic : ∀ (ξ : Std.Array Std.U8 32#usize) e, api.keygen.keygen_from_seed ξ ≠ fail e
+  /-- … and where the algorithm does not end, it does not end. So it never panics. -/
+  keygen_endless : ∀ ξ : Std.Array Std.U8 32#usize, (∀ r, ¬ (KeyGen_internal p H G (bytes ξ.val)).Returns r) → api.keygen.keygen_from_seed ξ = div
   /-- `try_keygen_with_rng` is Algorithm 1: it calls `keygen_from_seed` on the 32 bytes that the generator writes, and returns
       an error when the generator does -/
-  keygen_with_rng : ∀ {R : Type} (I : rand_core.CryptoRngCore R),
-    Draws True I (api.keygen.try_keygen_with_rng I) fun ξ => (do let r ← api.keygen.keygen_from_seed ξ; ok (.Ok r))
+  keygen_with_rng : ∀ {R : Type} (I : rand_core.CryptoRngCore R), Draws True I (api.keygen.try_keygen_with_rng I)
+    (fun ξ => (do let r ← api.keygen.keygen_from_seed ξ; ok (.Ok r))) (toStr "KeyGen: Random number generator failed")
   /-- `try_keygen` does this with the generator of the operating system -/
   keygen_with_os : api.keygen.try_keygen = (do let (r, _) ← api.keygen.try_keygen_with_rng Os (); ok r)
   /-- the two functions of the module itself are the methods of these names -/
@@ -260,11 +289,9 @@ structure ModuleCorrect : Prop where
     ∃ key pk, api.privkey.try_from_bytes b = ok (.Ok key) ∧ IsPrivateKey p H G api (bytes b.val) pk key
   /-- … is an error when it does not, … -/
   load_private_error : ∀ b : Std.Array Std.U8 SK, (PrivateKeyOk p H G (bytes b.val)).Returns false →
-    ∃ m, api.privkey.try_from_bytes b = ok (.Err m)
-  /-- … and loading returns only in these two cases, and never panics -/
-  load_private_returns : ∀ (b : Std.Array Std.U8 SK) r, api.privkey.try_from_bytes b = ok r →
-    ∃ a, (PrivateKeyOk p H G (bytes b.val)).Returns a
-  load_private_no_panic : ∀ (b : Std.Array Std.U8 SK) e, api.privkey.try_from_bytes b ≠ fail e
+    ∃ m, api.privkey.try_from_bytes b = ok (.Err m) ∧ LoadError p G (bytes b.val) m
+  /-- … and where the check does not end, loading does not end. So it never panics. -/
+  load_private_endless : ∀ b : Std.Array Std.U8 SK, (∀ a, ¬ (PrivateKeyOk p H G (bytes b.val)).Returns a) → api.privkey.try_from_bytes b = div
   /-- **a signature that `key` makes is accepted** by the object for the public key that belongs to it -/
   accepts : ∀ sk pk key pubkey, IsPrivateKey p H G api sk pk key → IsPublicKey p H G api pk pubkey → Accepts api key pubkey
   /-- the clone of a key is the same key -/

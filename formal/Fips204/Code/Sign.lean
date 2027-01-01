@@ -432,10 +432,10 @@ theorem attempt_sim (hS : IsShake H G) (hW : IsShakeWiped H) {p : Params} (hp : 
 
 attribute [local irreducible] ml_dsa.sign_internal_loop0.body  -- as above
 
-/-- the code's result, against the algorithm's: a signature, or an error for ⊥ -/
+/-- the code's result, against the algorithm's: a signature, or the error of the limit for ⊥ -/
 def Reply {S : Std.Usize} : core.result.Result (Std.Array Std.U8 S) Str → Option (List ℕ) → Prop
   | .Ok σ, some σ' => bytes σ.val = σ'
-  | .Err _, none => True
+  | .Err m, none => m = toStr "ML-DSA.Sign: too many attempts"
   | _, _ => False
 
 /-- **`sign_internal`** is Algorithm 7, stopped after 821 rounds. The caller has computed µ from tr and the message. -/
@@ -481,7 +481,7 @@ theorem sign_internal_sim (hS : IsShake H G) (hW : IsShakeWiped H) {p : Params} 
     rw [ite_eq_left rfl]
     unfold ml_dsa.sign_internal_loop0.body
     rw [kappa_end h1, bind_ok]
-    exact Sim.ret trivial
+    exact Sim.ret rfl
   · rw [ite_eq_right ha]
     have b : a * p.l ≤ 820 * 7 := Nat.mul_le_mul (by omega) nl.2
     obtain ⟨⟨o, it'⟩, e, κ, rfl, hκ, h3⟩ := ex_ok (kappa_next (by omega) (by omega) (by omega) h1)

@@ -362,7 +362,7 @@ theorem sk_decode_spec {p : Params} (hp : p.Approved) {K L PK SK : Std.Usize} {�
         bytes tr.val = skTr (bytes sk.val) ∧ (∀ i < L.val, ∀ n < 256, co r.2.1⟦i⟧ n = skDecodeS1 p (bytes sk.val) i n) ∧
         (∀ i < K.val, ∀ n < 256, co r.2.2.1⟦i⟧ n = skDecodeS2 p (bytes sk.val) i n) ∧
         ∀ i < K.val, ∀ n < 256, co r.2.2.2⟦i⟧ n = skDecodeT0 p (bytes sk.val) i n
-      | .Err _ => ¬ InRange p (bytes sk.val) ⦄ := by
+      | .Err m => ¬ InRange p (bytes sk.val) ∧ m = toStr "Alg 25: s1 or s2 out of range" ⦄ := by
   have hK := U.K
   have hL := U.L
   have hη := U.η
@@ -417,7 +417,7 @@ theorem sk_decode_spec {p : Params} (hp : p.Approved) {K L PK SK : Std.Usize} {�
   by_cases c : 0 ≤ bad.val
   swap
   · rw [ite_eq_right (by show ¬ _ ≤ _; rw [IScalar.le_equiv]; exact c)]
-    exact (WP.spec_ok _).mpr fun h => c (hbad.mpr h)
+    exact (WP.spec_ok _).mpr ⟨fun h => c (hbad.mpr h), rfl⟩
   rw [ite_eq_left (by show _ ≤ _; rw [IScalar.le_equiv]; exact c)]
   -- t0
   step as ⟨i5, h6⟩

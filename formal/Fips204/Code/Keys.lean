@@ -202,15 +202,16 @@ theorem expand_loop (hS : IsShake H G) {p : Params} (hp : p.Approved) {K L : Std
       exact (h i (by omega) n hn).trans (e i (by omega) n).2.symm
 
 /-- a key that is loaded with success, and one that is not -/
-def Loaded (p : Params) (sk : List ℕ) {K L : Std.Usize} (r : core.result.Result (types.PrivateKey K L) Str) (b : Bool) : Prop :=
+def Loaded (p : Params) (G : List ℕ → ℕ → ℕ) (sk : List ℕ) {K L : Std.Usize} (r : core.result.Result (types.PrivateKey K L) Str) (b : Bool) :
+    Prop :=
   match r with
   | .Ok key => b = true ∧ GoodPrivate p sk key
-  | .Err _ => b = false
+  | .Err m => b = false ∧ LoadError p G sk m
 
-/-- **Loading a private key** accepts exactly the keys that pass `PrivateKeyOk`. -/
+/-- **Loading a private key** accepts exactly the keys that pass `PrivateKeyOk`, and names the first check that fails. -/
 theorem expand_private_sim (hS : IsShake H G) {p : Params} (hp : p.Approved) {K L PK SK : Std.Usize} {η : Std.I32}
     (U : KeyArgs p K L PK SK η) (sk : Std.Array Std.U8 SK) :
-    Sim (Loaded p (bytes sk.val)) (ml_dsa.expand_private K L PK η sk) (PrivateKeyOk p H G (bytes sk.val)) := by
+    Sim (Loaded p G (bytes sk.val)) (ml_dsa.expand_private K L PK η sk) (PrivateKeyOk p H G (bytes sk.val)) := by
   have hK := U.K
   have hL := U.L
   have ⟨nk, nl, _, _, _, _, nη, _, _⟩ := hp.bounds
@@ -221,9 +222,9 @@ theorem expand_private_sim (hS : IsShake H G) {p : Params} (hp : p.Approved) {K 
   rintro ⟨r, s1, s2, t0⟩ h
   cases r with
   | Err e =>
-    rw [ite_eq_left h]
+    rw [ite_eq_left h.1]
     simp only [uncurry_apply_pair, core.result.Result.Insts.CoreOpsTry.branch, bind_ok, residual_err]
-    exact Sim.ret rfl
+    exact Sim.ret ⟨rfl, fun _ => h.2, fun hR => absurd hR h.1⟩
   | Ok t =>
   obtain ⟨rho, cap_k, tr⟩ := t
   obtain ⟨hR, h1, h2, h3, h4, h5, h6⟩ := h
@@ -231,14 +232,19 @@ theorem expand_private_sim (hS : IsShake H G) {p : Params} (hp : p.Approved) {K 
   simp only at h4 h5 h6
   simp only [uncurry_apply_pair, core.result.Result.Insts.CoreOpsTry.branch, bind_ok]
   refine Sim.step (ntt_into_spec s1 _ h4 fun k hk n hn => (hR.1 k (by omega) n hn).trans (by norm_num; omega)) fun s1h hh1 => ?_
-  refine Sim.bind (mono_expandA _ _ _) (fun _ => Run.mono_pure _) (expand_loop hS hp hK hL hR rho h1 s2 t0 _ s1h hh1 h5 h6) ?_
-  rintro ⟨t1, d⟩ A ⟨g1, g2⟩
+  refine Sim.bind (mono_expandA _ _ _) (fun _ => Run.mono_pure _) (expand_loop hS hp hK hL hR rho h1 s2 t0 _ s1h hh1 h5 h6).keep ?_
+  rintro ⟨t1, d⟩ A ⟨⟨g1, g2⟩, hA⟩
   refine Sim.det ?_
   simp only [uncurry_apply_pair] at g1 g2 ⊢
+  -- the text of an error: A is the only matrix of this key
+  have text (m : Str) (no : (∃ i < p.k, ∃ n < 256, skDecodeT0 p (bytes sk.val) i n ≠ skT0 p A (bytes sk.val) i n) →
+      m = toStr "Alg 25: t0 does not match s1 and s2") (yes : (∀ i < p.k, ∀ n < 256, skDecodeT0 p (bytes sk.val) i n = skT0 p A (bytes sk.val) i n) →
+      m = toStr "Alg 25: tr does not match the public key") : LoadError p G (bytes sk.val) m :=
+    ⟨fun n => absurd hR n, fun _ A' hA' => by rw [Run.unique (mono_expandA _ _ _) hA' hA]; exact ⟨no, yes⟩⟩
   by_cases c : d.val = 0
   swap
   · rw [ite_eq_right (fun h => c (by rw [h]; rfl))]
-    exact (WP.spec_ok _).mpr (decide_eq_false fun h => c (g2.mpr h.1))
+    exact (WP.spec_ok _).mpr ⟨decide_eq_false fun h => c (g2.mpr h.1), text _ (fun _ => rfl) fun h => absurd (g2.mpr h) c⟩
   rw [ite_eq_left (IScalar.eq_of_val_eq c)]
   apply WP.spec_bind (pk_encode_spec hp hK U.PK rho t1 fun k hk n hn => by rw [g1 k hk n hn]; exact t1_range k n)
   intro a ha
@@ -253,7 +259,8 @@ theorem expand_private_sim (hS : IsShake H G) {p : Params} (hp : p.Approved) {K 
   by_cases c' : tr'.val = tr.val
   swap
   · rw [decide_eq_false c', ite_eq_right (by simp)]
-    exact (WP.spec_ok _).mpr (decide_eq_false fun h => c' (bytes_inj (by rw [htr, h3]; exact h.2.symm)))
+    exact (WP.spec_ok _).mpr ⟨decide_eq_false fun h => c' (bytes_inj (by rw [htr, h3]; exact h.2.symm)),
+      text _ (fun ⟨i, hi, n, hn, ne⟩ => absurd (g2.mp c i hi n hn) ne) fun _ => rfl⟩
   rw [decide_eq_true c', ite_eq_left rfl]
   apply WP.spec_bind (ntt_into_spec s2 _ h5 fun k hk n hn => (hR.2 k (by omega) n hn).trans (by norm_num; omega))
   intro s2h hh2

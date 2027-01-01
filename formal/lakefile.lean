@@ -8,4 +8,8 @@ package fips204_proof
 -- not part of the proof: what `check.sh` asks of the claim, of the library models and of the specification
 @[default_target] lean_lib Check where
   srcDir := "check"
-  roots := #[`Assumptions, `Models, `SpecVectors, `Unique]
+  roots := #[`Assumptions, `Models, `SpecVectors, `Unique, `Xtensa]
+-- the claim with `sorry` for a proof, for Lean's judge. No default target, so that `lake build` meets no `sorry`
+lean_lib Statement where
+  srcDir := "check"
+  roots := #[`Statement]

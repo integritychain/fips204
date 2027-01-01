@@ -2,7 +2,8 @@
 # translate.sh [OUT]: translate the crate, as it is now, to Lean files in OUT; without OUT in Fips204/Rust, which the proof is about.
 # 1 minute on 24 threads, almost all in Aeneas, which prints nothing meanwhile. Variables that change what it does:
 #   TREE   a git tree, for example the one that README.md names, or a folder, to translate in place of src/
-#   TARGET a 64-bit target to translate for, in place of x86-64 Linux, for example aarch64-apple-darwin
+#   TARGET a target to translate for, in place of x86-64 Linux, for example aarch64-apple-darwin
+#   FEATURES the features to translate with, in place of the default ones, for example ml-dsa-65 or ml-dsa-44,ml-dsa-65,ml-dsa-87
 #   ONLY   an item: only say whether Aeneas can translate it and what it calls. fips204::ntt::ntt_into, or
 #          "{impl fips204::traits::Verifier for _}", or fips204::types::PrivateKey::sign_with for a method without a trait
 #   WORK   a folder that keeps what lies in between: the copy of the crate, the output of Charon, and that of Aeneas in WORK/lean
@@ -35,8 +36,9 @@ flags+=(--opaque fips204::helpers::wipe_registers)
 # not at all: comparing and printing public keys, and clone_from (a closure that writes to what it holds)
 flags+=(--exclude "{impl core::cmp::PartialEq<_> for fips204::types::PublicKey<_, _>}" --exclude "{impl core::fmt::Debug for fips204::types::PublicKey<_, _>}"
   --exclude "{impl core::clone::Clone for fips204::types::PrivateKey<_, _>}::clone_from")
-# for another target: the toolchain has no core library for it, but its source, and compiling that takes seconds
-target=()
+# what cargo gets: another target, other features. For another target the toolchain has no core library, but its source, and compiling that takes seconds.
+# Only core is compiled: a crate that uses alloc or std does not build for another target, and check.sh counts on that
+build=()
 if [ -n "$TARGET" ]; then
   host=$(charon toolchain-path); source=$host/lib/rustlib/src/rust/library; lib=$work/sys/lib/rustlib/$TARGET/lib
   rm -rf "$work/sys"; mkdir -p "$lib"; ln -s "$host/lib/rustlib/x86_64-unknown-linux-gnu" "$work/sys/lib/rustlib"
@@ -44,10 +46,11 @@ if [ -n "$TARGET" ]; then
   compile --crate-name core "$source/core/src/lib.rs"
   compile --crate-name compiler_builtins --cfg 'feature="compiler-builtins"' --extern "core=$lib/libcore.rmeta" \
     "$source/compiler-builtins/compiler-builtins/src/lib.rs"
-  flags+=(--sysroot "$work/sys"); target=(-- --target "$TARGET")
+  flags+=(--sysroot "$work/sys"); build=(--target "$TARGET")
 fi
+[ -z "$FEATURES" ] || build+=(--no-default-features --features "$FEATURES")
 # no flags from elsewhere: a config file of cargo or RUSTFLAGS could switch on lines that users of the crate do not get
-CARGO_ENCODED_RUSTFLAGS= charon cargo "${flags[@]}" --dest-file "$work/a.llbc" "${target[@]}"
+CARGO_ENCODED_RUSTFLAGS= charon cargo "${flags[@]}" --dest-file "$work/a.llbc" ${build:+-- "${build[@]}"}
 
 # 4. Two rewrites of constants
 python3 -I "$here/consts.py" "$work/a.llbc" "$work/b.llbc"

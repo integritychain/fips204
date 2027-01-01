@@ -82,9 +82,21 @@ theorem digest_len_spec (oid : Slice Std.U8) :
     · rw [h, beq_iff_eq.mpr (hb.mp rfl).symm]; rfl
   · rw [h, List.drop_length]; rfl
 
+/-- `preHashError`, check by check -/
+theorem preHashError_eq (oid digest : Slice Std.U8) : preHashError (bytes oid.val) (bytes digest.val) =
+    if oid.val.length = 0 then toStr "HashML-DSA.Sign: OID is empty"
+    else if ¬ (3 ≤ oid.val.length ∧ (bytes oid.val).getD 0 0 = 0x06 ∧ (bytes oid.val).getD 1 0 < 0x80 ∧ (bytes oid.val).getD 1 0 = oid.val.length - 2) then
+      toStr "HashML-DSA.Sign: OID is not DER encoded"
+    else if digest.val.length > 1024 then toStr "Hash of message is too long, should not be more than 1KiB"
+    else if (preHash.lookup (bytes oid.val)).isSome then toStr "HashML-DSA.Sign: digest length does not match the OID"
+    else toStr "HashML-DSA.Sign: digest is empty" := by
+  have e : bytes oid.val = [] ↔ oid.val.length = 0 := by rw [← List.length_eq_zero_iff, bytes_length]
+  unfold preHashError
+  simp only [e, bytes_length]
+
 theorem check_pre_hash_spec (digest oid : Slice Std.U8) : check_pre_hash digest oid ⦃ r => match r with
     | .Ok _ => PreHashOk (bytes oid.val) (bytes digest.val)
-    | .Err _ => ¬ PreHashOk (bytes oid.val) (bytes digest.val) ⦄ := by
+    | .Err m => ¬ PreHashOk (bytes oid.val) (bytes digest.val) ∧ m = preHashError (bytes oid.val) (bytes digest.val) ⦄ := by
   unfold check_pre_hash core.slice.Slice.is_empty PreHashOk
   simp only [bytes_length, bind_ok]
   have ho : (Slice.len oid).val = oid.val.length := by simp
@@ -93,12 +105,19 @@ theorem check_pre_hash_spec (digest oid : Slice Std.U8) : check_pre_hash digest 
   split
   · rename_i h
     have h : oid.val.length = 0 := by simpa using h
-    exact (WP.spec_ok _).mpr fun h' => by omega
+    exact (WP.spec_ok _).mpr ⟨fun h' => by omega, by rw [preHashError_eq, ite_eq_left h]⟩
+  rename_i ne
+  have ne : oid.val.length ≠ 0 := by simpa using ne
+  -- the text when the OID is not DER encoded
+  have text (no : ¬ (3 ≤ oid.val.length ∧ (bytes oid.val).getD 0 0 = 0x06 ∧ (bytes oid.val).getD 1 0 < 0x80 ∧
+      (bytes oid.val).getD 1 0 = oid.val.length - 2)) :
+      toStr "HashML-DSA.Sign: OID is not DER encoded" = preHashError (bytes oid.val) (bytes digest.val) := by
+    rw [preHashError_eq, ite_eq_right ne, ite_eq_left no]
   split
   swap
   · rename_i h
     have h : ¬ 3 ≤ oid.val.length := fun h' => h (by scalar_tac)
-    exact (WP.spec_ok _).mpr fun h' => by omega
+    exact (WP.spec_ok _).mpr ⟨fun h' => by omega, text fun d => h d.1⟩
   rename_i h3
   have h3 : 3 ≤ oid.val.length := by rw [← ho]; exact h3
   rw [show Slice.index_usize oid 0#usize = ok (byt oid 0) from read_ oid _ (by show 0 < _; omega), bind_ok]
@@ -107,7 +126,7 @@ theorem check_pre_hash_spec (digest oid : Slice Std.U8) : check_pre_hash digest 
   split
   swap
   · rename_i h
-    exact (WP.spec_ok _).mpr fun h' => h (UScalar.eq_of_val_eq (h0.trans h'.1.2.1))
+    exact (WP.spec_ok _).mpr ⟨fun h' => h (UScalar.eq_of_val_eq (h0.trans h'.1.2.1)), text fun d => h (UScalar.eq_of_val_eq (h0.trans d.2.1))⟩
   rename_i e0
   rw [show Slice.index_usize oid 1#usize = ok (byt oid 1) from read_ oid _ (by show 1 < _; omega), bind_ok]
   have h1 := byt_val oid 1
@@ -115,7 +134,7 @@ theorem check_pre_hash_spec (digest oid : Slice Std.U8) : check_pre_hash digest 
   split
   swap
   · rename_i h
-    exact (WP.spec_ok _).mpr fun h' => h (by show b1.val < 128; rw [h1]; exact h'.1.2.2.1)
+    exact (WP.spec_ok _).mpr ⟨fun h' => h (by show b1.val < 128; rw [h1]; exact h'.1.2.2.1), text fun d => h (by show b1.val < 128; rw [h1]; exact d.2.2.1)⟩
   rename_i e1
   have e1 : b1.val < 128 := e1
   simp only [lift, bind_ok]
@@ -126,7 +145,8 @@ theorem check_pre_hash_spec (digest oid : Slice Std.U8) : check_pre_hash digest 
   split
   swap
   · rename_i h
-    exact (WP.spec_ok _).mpr fun h' => h (UScalar.eq_of_val_eq (by rw [hF, h1, hn]; exact h'.1.2.2.2))
+    exact (WP.spec_ok _).mpr ⟨fun h' => h (UScalar.eq_of_val_eq (by rw [hF, h1, hn]; exact h'.1.2.2.2)),
+      text fun d => h (UScalar.eq_of_val_eq (by rw [hF, h1, hn]; exact d.2.2.2))⟩
   rename_i e2
   have der : 3 ≤ oid.val.length ∧ (bytes oid.val).getD 0 0 = 0x06 ∧ (bytes oid.val).getD 1 0 < 0x80 ∧
       (bytes oid.val).getD 1 0 = oid.val.length - 2 :=
@@ -135,18 +155,24 @@ theorem check_pre_hash_spec (digest oid : Slice Std.U8) : check_pre_hash digest 
   split
   swap
   · rename_i h
-    exact (WP.spec_ok _).mpr fun h' => h (by show _ ≤ _; rw [UScalar.le_equiv, hd, hm]; exact h'.2.1)
+    have long : digest.val.length > 1024 := not_le.mp fun le => h (by show _ ≤ _; rw [UScalar.le_equiv, hd, hm]; exact le)
+    exact (WP.spec_ok _).mpr ⟨fun h' => by omega, by rw [preHashError_eq, ite_eq_right ne, ite_eq_right (not_not.mpr der), ite_eq_left long]⟩
   rename_i hl
   have hl : digest.val.length ≤ 1024 := by rw [← hd, ← hm]; exact hl
+  -- the texts of the last two checks
+  have last : preHashError (bytes oid.val) (bytes digest.val) = if (preHash.lookup (bytes oid.val)).isSome then
+      toStr "HashML-DSA.Sign: digest length does not match the OID" else toStr "HashML-DSA.Sign: digest is empty" := by
+    rw [preHashError_eq, ite_eq_right ne, ite_eq_right (not_not.mpr der), ite_eq_right (not_lt.mpr hl)]
   apply WP.spec_bind (digest_len_spec oid)
   intro o hlen
+  rw [← hlen] at last
   rw [← hlen]
   cases o with
   | none =>
     simp only [Option.map_none]
     split
     · rename_i h
-      exact (WP.spec_ok _).mpr fun h' => h'.2.2 (by simpa [bytes] using h)
+      exact (WP.spec_ok _).mpr ⟨fun h' => h'.2.2 (by simpa [bytes] using h), last.symm⟩
     · rename_i h
       exact (WP.spec_ok _).mpr ⟨der, hl, fun h' => h (by simpa [bytes] using h')⟩
   | some n =>
@@ -155,7 +181,7 @@ theorem check_pre_hash_spec (digest oid : Slice Std.U8) : check_pre_hash digest 
     · rename_i h
       exact (WP.spec_ok _).mpr ⟨der, hl, by rw [← hd, h]⟩
     · rename_i h
-      exact (WP.spec_ok _).mpr fun h' => h (UScalar.eq_of_val_eq (by rw [hd]; exact h'.2.2))
+      exact (WP.spec_ok _).mpr ⟨fun h' => h (UScalar.eq_of_val_eq (by rw [hd]; exact h'.2.2)), last.symm⟩
 
 /-! ## Verifying, for any numbers
 
@@ -225,7 +251,7 @@ theorem hash_verify_sim (digest ctx oid : Slice Std.U8) :
   cases r with
   | Err m =>
     simp only [core.result.Result.is_err, bind_ok, ite_true] at hr ⊢
-    exact ⟨fun h => absurd h hr, fun _ => by simp⟩
+    exact ⟨fun h => absurd h hr.1, fun _ => by simp⟩
   | Ok u =>
     simp only [core.result.Result.is_err, bind_ok, Bool.false_eq_true, ite_false] at hr ⊢
     refine ⟨fun _ => ?_, fun h => absurd hr h⟩
@@ -246,9 +272,6 @@ theorem verifies_of_key (hS : IsShake H G) {p : Params} (hp : p.Approved) {K L L
     simp only [lift, bind_ok]
     rw [← join_one]; exact parts _ sig ctx
   have hash d sig ctx oid := hh key d sig ctx oid ▸ hash_verify_sim hp U hS hkey sig d ctx oid
-  refine ⟨fun m sig ctx => (one m sig ctx).iff, fun m sig ctx => (parts m sig ctx).iff, fun d sig ctx oid h => ((hash d sig ctx oid).1 h).iff,
-    fun d sig ctx oid => (hash d sig ctx oid).2, fun m ms d sig ctx oid e => ⟨(one m sig ctx).safe e, (parts ms sig ctx).safe e, ?_⟩⟩
-  by_cases h : PreHashOk (bytes oid.val) (bytes d.val)
-  · exact ((hash d sig ctx oid).1 h).safe e
-  · rw [(hash d sig ctx oid).2 h]; simp
+  exact ⟨fun m sig ctx => (one m sig ctx).does, fun m sig ctx => (parts m sig ctx).does, fun d sig ctx oid h => ((hash d sig ctx oid).1 h).does,
+    fun d sig ctx oid => (hash d sig ctx oid).2⟩
 end fips204

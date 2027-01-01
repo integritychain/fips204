@@ -5,16 +5,20 @@ namespace fips204
 variable {H G : List ℕ → ℕ → ℕ}
 
 -- the crate's rule for OIDs and digests refuses no approved function
-example : ∀ f ∈ Spec.preHash, ∀ digest : List ℕ, digest.length = f.2 → Spec.PreHashOk f.1 digest := by
+theorem approved_pass : ∀ f ∈ Spec.preHash, ∀ digest : List ℕ, digest.length = f.2 → Spec.PreHashOk f.1 digest := by
   intro f hf
   have h : (3 ≤ f.1.length ∧ f.1.getD 0 0 = 0x06 ∧ f.1.getD 1 0 < 0x80 ∧ f.1.getD 1 0 = f.1.length - 2) ∧ f.2 ≤ 1024 ∧
       Spec.preHash.lookup f.1 = some f.2 := by revert f; decide +kernel
   exact fun digest hd => ⟨h.1, by omega, by rw [h.2.2]; exact hd⟩
 
 -- the claim assumes nothing but `IsShake` and `IsShakeWiped`, and these say no more than `Stream` and `Blocks`
-example := (Iff.rfl : Claim ↔ Constants ∧ ∀ H G, IsShake H G → IsShakeWiped H → ModuleCorrect _ H G _ ∧ ModuleCorrect _ H G _ ∧ ModuleCorrect _ H G _)
-example := (Iff.rfl : IsShake H G ↔ (∃ Abs At, Stream H _ _ _ _ Abs At) ∧ ∃ Abs At, Stream G _ _ _ _ Abs At)
-example := (Iff.rfl : IsShakeWiped H ↔ ∃ Abs At, Blocks H _ _ _ _ _ _ _ _ Abs At)
+section
+set_option linter.defProp false   -- each is a `def`, so that Lean finds what stands for a `_`
+def claim_assumes := (Iff.rfl : Claim ↔
+  Constants ∧ ∀ H G, IsShake H G → IsShakeWiped H → ModuleCorrect _ H G _ ∧ ModuleCorrect _ H G _ ∧ ModuleCorrect _ H G _)
+def shake_is := (Iff.rfl : IsShake H G ↔ (∃ Abs At, Stream H _ _ _ _ Abs At) ∧ ∃ Abs At, Stream G _ _ _ _ Abs At)
+def wiped_is := (Iff.rfl : IsShakeWiped H ↔ ∃ Abs At, Blocks H _ _ _ _ _ _ _ _ Abs At)
+end
 
 /-- `o`, filled with the bytes f 0, f 1, … -/
 noncomputable def fill (o : Slice Std.U8) (f : ℕ → ℕ) : Slice Std.U8 :=
@@ -28,7 +32,7 @@ noncomputable def next (S : List ℕ → ℕ → ℕ) (x : List ℕ × ℕ) (o :
   ((x.1, x.2 + o.val.length), fill o fun i => S x.1 (x.2 + i))
 
 /-- the hasher keeps the message -/
-example (hH : ∀ m i, H m i < 256) : Stream H (ok []) (fun c s => ok (c ++ bytes s.val)) (fun c => ok (c, 0)) (fun x o => ok (next H x o))
+theorem stream_met (hH : ∀ m i, H m i < 256) : Stream H (ok []) (fun c s => ok (c ++ bytes s.val)) (fun c => ok (c, 0)) (fun x o => ok (next H x o))
     (fun c m => c = m) fun x m n => x = (m, n) where
   start := (WP.spec_ok _).mpr rfl
   absorb := by rintro c m s rfl; exact (WP.spec_ok _).mpr rfl
@@ -36,7 +40,7 @@ example (hH : ∀ m i, H m i < 256) : Stream H (ok []) (fun c s => ok (c ++ byte
   read := by rintro x m n o rfl; exact (WP.spec_ok _).mpr ⟨rfl, fill_bytes o fun _ => hH _ _⟩
 
 /-- the core keeps the message, the buffer nothing; a block is its bytes -/
-example (hH : ∀ m i, H m i < 256) (block : Slice Std.U8) (hb : block.val.length = 136) :
+theorem blocks_met (hH : ∀ m i, H m i < 256) (block : Slice Std.U8) (hb : block.val.length = 136) :
     Blocks H (ok []) (ok ()) (fun _ s c => ok ((), c ++ bytes s.val)) (fun c _ => ok ((c, 0), c, ()))
       (fun x => ok ((next H x block).2, (next H x block).1)) (fun b => ok b) (fun b => ok (block, fun _ => b)) (fun b => ok (b, fun s => s))
       (fun c _ m => c = m) fun x m n => x = (m, n) where

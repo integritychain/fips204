@@ -463,7 +463,7 @@ theorem hintBitUnpack_eq (k ω : ℕ) (y : List ℕ) :
       split <;> split <;> simp_all
 
 /-- Algorithm 11, of which the vectors show little: x modulo 256², in base 256, the least significant digit first -/
-example (x : ℕ) : num (twoBytes x) = x % 2^16 := by simp only [num, twoBytes, List.foldr]; omega
+theorem num_twoBytes (x : ℕ) : num (twoBytes x) = x % 2^16 := by simp only [num, twoBytes, List.foldr]; omega
 
 /-! ## The test -/
 

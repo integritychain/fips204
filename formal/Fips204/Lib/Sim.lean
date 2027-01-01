@@ -24,15 +24,18 @@ theorem ret {r : α} {c : γ} (h : Q r c) : Sim Q (ok r) (pure c) where
   total e := by obtain rfl := Run.pure_some.mp e; exact (WP.spec_ok _).mpr h
   part := (WP.dspec_ok _).mpr ⟨c, ⟨0, rfl⟩, h⟩
 
-/-- with equal results, one returns b exactly when the other does -/
-theorem iff {m : Result α} {g : Run α} (h : Sim (· = ·) m g) (b : α) : m = ok b ↔ g.Returns b := by
-  constructor
-  · intro e; obtain ⟨_, h', rfl⟩ := dspec_of h.part e; exact h'
-  · rintro ⟨n, e⟩; obtain ⟨_, e', rfl⟩ := ex_ok (h.total e); exact e'
-
 /-- the code does not panic -/
 theorem safe {m : Result α} {g : Run γ} (h : Sim Q m g) (e : Error) : m ≠ fail e := by
   rintro rfl; exact (WP.dspec_fail e).mp h.part
+/-- where the algorithm does not end, the code does not end -/
+theorem endless {m : Result α} {g : Run γ} (h : Sim Q m g) (n : ∀ c, ¬ g.Returns c) : m = div := by
+  rcases outcomes m with ⟨v, e⟩ | ⟨x, e⟩ | e
+  · obtain ⟨c, hc, -⟩ := dspec_of h.part e; exact (n c hc).elim
+  · exact (h.safe x e).elim
+  · exact e
+/-- with equal results, the code does what the algorithm does -/
+theorem does {m : Result α} {g : Run α} (h : Sim (· = ·) m g) : Does m g :=
+  ⟨fun b ⟨n, e⟩ => by obtain ⟨_, e', rfl⟩ := ex_ok (h.total e); exact e', h.endless⟩
 
 /-- code that always returns, against a value -/
 theorem det {m : Result α} {c : γ} (h : m ⦃ r => Q r c ⦄) : Sim Q m (pure c) where
