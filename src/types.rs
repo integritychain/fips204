@@ -15,8 +15,8 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 ///
 /// To keep the strength of the parameter set (FIPS 204 §5.4), use a digest of at least 32 bytes
 /// for ML-DSA-44, 48 for ML-DSA-65 and 64 for ML-DSA-87. For any other OID, the hash function
-/// itself also needs 128, 192 or 256 bits of strength against collisions. The library does not
-/// check the strength.
+/// itself also needs 128, 192 or 256 bits of strength against collisions and second preimages,
+/// and FIPS 204 wants an approved hash function or XOF. The library does not check the strength.
 pub mod pre_hash {
     /// DER-encoded OID for id-sha224
     pub const SHA2_224: [u8; 11] =
@@ -55,8 +55,8 @@ pub mod pre_hash {
     pub const SHAKE_256: [u8; 11] =
         [0x06u8, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x0C];
 
-    /// The digest length in bytes for each OID above. SHAKE128 and SHAKE256 output 256 and 512
-    /// bits, as in FIPS 204 Algorithm 4.
+    /// The digest length in bytes for each OID above. SHAKE128 outputs 256 bits, as in FIPS 204
+    /// Algorithm 4 (line 19), and SHAKE256, which is not among its cases, 512 bits.
     const DIGEST_LENS: [(&[u8], usize); 12] = [
         (&SHA2_224, 28),
         (&SHA2_256, 32),
@@ -166,7 +166,7 @@ pub(crate) struct R(pub(crate) [i32; 256]);
 pub(crate) const R0: R = R([0i32; 256]);
 
 
-/// Polynomial coefficients in T, with default T0
+/// The NTT of a polynomial, an element of `T_q` (FIPS 204 §2.5), with default T0
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 #[repr(align(8))]
 pub(crate) struct T(pub(crate) [i32; 256]);

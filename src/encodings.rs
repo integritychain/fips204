@@ -14,8 +14,8 @@ use crate::{D, Q};
 /// Used in `ml_dsa::key_gen_internal()`, `ml_dsa::expand_private()` and `PublicKey::to_bytes()`. In
 /// each of them `t1` is in range, also when the key was untrusted input.
 ///
-/// **Input**:  `ρ ∈ B^{32}`, `t1 ∈ R^k` with coefficients in `[0, 2^{bitlen(q−1)−d}-1]`. <br>
-/// **Output**: Public key `pk ∈ B^{32+32·k·(bitlen(q−1)−d)}`.
+/// **Input**:  `ρ ∈ 𝔹^{32}`, `t1 ∈ R^k` with coefficients in `[0, 2^{bitlen(q−1)−d}−1]`. <br>
+/// **Output**: Public key `pk ∈ 𝔹^{32+32·k·(bitlen(q−1)−d)}`.
 pub(crate) fn pk_encode<const K: usize, const PK_LEN: usize>(
     rho: &[u8; 32], t1: &[R; K],
 ) -> [u8; PK_LEN] {
@@ -24,7 +24,7 @@ pub(crate) fn pk_encode<const K: usize, const PK_LEN: usize>(
     debug_assert_eq!(PK_LEN, 32 + 32 * K * BLQD, "Alg 22: bad pk/config size");
     let mut pk = [0u8; PK_LEN];
 
-    // 1: pk ← rho
+    // 1: pk ← ρ
     pk[0..32].copy_from_slice(rho);
 
     // 2: for i from 0 to k − 1 do
@@ -45,8 +45,8 @@ pub(crate) fn pk_encode<const K: usize, const PK_LEN: usize>(
 ///
 /// Used in `ml_dsa::expand_public()` with untrusted input. Every input of the right length decodes.
 ///
-/// **Input**:  Public key `pk ∈ B^{32+32·k·(bitlen(q−1)−d)}`. <br>
-/// **Output**: `ρ ∈ B^{32}`, `t1 ∈ R^k` with coefficients in `[0, 2^{bitlen(q−1)−d}−1]`.
+/// **Input**:  Public key `pk ∈ 𝔹^{32+32·k·(bitlen(q−1)−d)}`. <br>
+/// **Output**: `ρ ∈ 𝔹^{32}`, `t1 ∈ R^k` with coefficients in `[0, 2^{bitlen(q−1)−d}−1]`.
 pub(crate) fn pk_decode<const K: usize, const PK_LEN: usize>(
     pk: &[u8; PK_LEN],
 ) -> (&[u8; 32], [R; K]) {
@@ -54,7 +54,7 @@ pub(crate) fn pk_decode<const K: usize, const PK_LEN: usize>(
     debug_assert_eq!(pk.len(), 32 + 32 * K * BLQD, "Alg 23: incorrect pk length");
     debug_assert_eq!(PK_LEN, 32 + 32 * K * BLQD, "Alg 23: bad pk/config size");
 
-    // 1: (rho, z_0 , . . . , z_{k−1}) ∈ B^{32} × (B^{32(bitlen(q−1)−d)})^k ← pk
+    // 1: (ρ, z_0 , . . . , z_{k−1}) ∈ 𝔹^{32} × (𝔹^{32(bitlen(q−1)−d)})^k ← pk
     let rho = <&[u8; 32]>::try_from(&pk[0..32]).expect("Alg 23: try_from fail");
 
     // 2: for i from 0 to k − 1 do
@@ -80,12 +80,12 @@ pub(crate) fn pk_decode<const K: usize, const PK_LEN: usize>(
 ///
 /// This is only used in `PrivateKey::to_bytes()`.
 ///
-/// **Input**: `ρ ∈ B^{32}`, `K ∈ B^{32}`, `tr ∈ B^{64}`,
-///            `s_1 ∈ R^l` with coefficients in `[−η, η]`,
+/// **Input**: `ρ ∈ 𝔹^{32}`, `K ∈ 𝔹^{32}`, `tr ∈ 𝔹^{64}`,
+///            `s_1 ∈ R^ℓ` with coefficients in `[−η, η]`,
 ///            `s_2 ∈ R^k` with coefficients in `[−η, η]`,
 ///            `t_0 ∈ R^k` with coefficients in `[−2^{d-1}+1, 2^{d-1}]`.
 ///             Security parameter `η` (eta) must be either 2 or 4.<br>
-/// **Output**: Private key, `sk ∈ B^{32+32+64+32·((k+ℓ)·bitlen(2·η)+d·k)}`
+/// **Output**: Private key, `sk ∈ 𝔹^{32+32+64+32·((k+ℓ)·bitlen(2·η)+d·k)}`
 // The key is written into the caller's buffer, so that no second copy of it is left behind.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sk_encode<const K: usize, const L: usize, const SK_LEN: usize>(
@@ -103,7 +103,7 @@ pub(crate) fn sk_encode<const K: usize, const L: usize, const SK_LEN: usize>(
         "Alg 24: bad sk/config size"
     );
 
-    // 1: sk ← rho || 𝐾 || tr
+    // 1: sk ← ρ || K || tr
     sk[0..32].copy_from_slice(rho);
     sk[32..64].copy_from_slice(k);
     sk[64..128].copy_from_slice(tr);
@@ -152,9 +152,9 @@ pub(crate) fn sk_encode<const K: usize, const L: usize, const SK_LEN: usize>(
 ///
 /// Used in `ml_dsa::expand_private()` with untrusted input.
 ///
-/// **Input**:  Private key, `sk ∈ B^{32+32+64+32·((ℓ+k)·bitlen(2η)+d·k)}`
+/// **Input**:  Private key, `sk ∈ 𝔹^{32+32+64+32·((ℓ+k)·bitlen(2η)+d·k)}`
 ///             Security parameter `η` (eta) must be either 2 or 4.<br>
-/// **Output**: `ρ ∈ B^{32}`, `K ∈ B^{32}`, `tr ∈ B^{64}`,
+/// **Output**: `ρ ∈ 𝔹^{32}`, `K ∈ 𝔹^{32}`, `tr ∈ 𝔹^{64}`,
 ///             `s_1 ∈ R^ℓ`, `s_2 ∈ R^k`, `t_0 ∈ R^k` with coefficients in `[−2^{d−1}+1, 2^{d−1}]`,
 ///             written in place; see `ntt_into()`.
 ///
@@ -172,19 +172,19 @@ pub(crate) fn sk_decode<'a, const K: usize, const L: usize, const SK_LEN: usize>
         "Alg 25: bad sk/config size"
     );
 
-    // 1: (rho, 𝐾, tr, 𝑦0 , … , 𝑦ℓ−1 , 𝑧0 , … , 𝑧𝑘−1 , 𝑤0 , … , 𝑤𝑘−1 ) ∈
-    //    B^32 × B^32 × B^64 × B^{32·bitlen(2η)}^l × B^{32·bitlen(2η)}^k × B^{32d}^k ← sk
+    // 1: (ρ, K, tr, y_0, …, y_{ℓ−1}, z_0, …, z_{k−1}, w_0, …, w_{k−1}) ∈
+    //    𝔹^32 × 𝔹^32 × 𝔹^64 × (𝔹^{32·bitlen(2η)})^ℓ × (𝔹^{32·bitlen(2η)})^k × (𝔹^{32d})^k ← sk
     let rho = <&[u8; 32]>::try_from(&sk[0..32]).expect("Alg 25: try_from1 fail");
     let k = <&[u8; 32]>::try_from(&sk[32..64]).expect("Alg 25: try_from2 fail");
     let tr = <&[u8; 64]>::try_from(&sk[64..128]).expect("Alg 25: try_from3 fail");
-    // y & z unpack is done inline below...
+    // y, z & w unpack is done inline below...
 
     // 2: for i from 0 to ℓ − 1 do
     let start = 128;
     let step = 32 * bit_length(2 * eta);
     for i in 0..L {
         //
-        // 3: s1[i] ← BitUnpack(yi, η, η)   ▷ This may lie outside [−η, η], if input is malformed
+        // 3: s1[i] ← BitUnpack(yi, η, η)   ▷ this may lie outside [−η, η] if input is malformed
         bit_unpack(&sk[start + i * step..start + (i + 1) * step], eta, eta, &mut s_1[i]);
 
         // 4: end for
@@ -194,7 +194,7 @@ pub(crate) fn sk_decode<'a, const K: usize, const L: usize, const SK_LEN: usize>
     let start = start + L * step;
     for i in 0..K {
         //
-        // 6: s2[i] ← BitUnpack(zi, η, η) ▷ This may lie outside [−η, η], if input is malformed
+        // 6: s2[i] ← BitUnpack(zi, η, η) ▷ this may lie outside [−η, η] if input is malformed
         bit_unpack(&sk[start + i * step..start + (i + 1) * step], eta, eta, &mut s_2[i]);
 
         // 7: end for
@@ -217,7 +217,7 @@ pub(crate) fn sk_decode<'a, const K: usize, const L: usize, const SK_LEN: usize>
     let step = 32 * D as usize;
     for i in 0..K {
         //
-        // 9: t0[i] ← BitUnpack(wi, 2^{d−1} − 1, 2^{d−1})   ▷ This is always in the correct range
+        // 9: t0[i] ← BitUnpack(wi, 2^{d−1} − 1, 2^{d−1})   ▷ this is always in the correct range
         bit_unpack(&sk[start + i * step..start + (i + 1) * step], TOP - 1, TOP, &mut t_0[i]);
 
         // 10: end for
@@ -226,22 +226,22 @@ pub(crate) fn sk_decode<'a, const K: usize, const L: usize, const SK_LEN: usize>
     // ... just make sure we hit the end of sk slice properly
     debug_assert_eq!(start + K * step, sk.len(), "Alg 25: length miscalc");
 
-    // 11: return (rho, 𝐾, tr, s1, s2, t0 )
+    // 11: return (ρ, K, tr, s1, s2, t0)    ▷ s1, s2 and t0 are written in place
     Ok((rho, k, tr))
 }
 
 
-/// # Algorithm 26: `sigEncode(c_tilde,z,h)` on page 35.
+/// # Algorithm 26: `sigEncode(c̃,z,h)` on page 35.
 /// Encodes a signature into a byte string.
 ///
 /// This is only used in `ml_dsa::sign_internal()` and is not exposed to untrusted input.
 /// The `CTEST` generic is passed through to the `hint_bit_pack()` leaf function
 /// such that this logic becomes constant-time.
 ///
-/// **Input**: `c_tilde ∈ B^{λ/4}`,
-///            `z ∈ R^ℓ` with coefficients in `[−1*γ_1 + 1, γ_1]`,
+/// **Input**: `c̃ ∈ 𝔹^{λ/4}` (`c_tilde`),
+///            `z ∈ R^ℓ` with coefficients in `[−γ_1 + 1, γ_1]`,
 ///            `h ∈ R^k_2`. <br>
-/// **Output**: Signature, `σ ∈ B^{λ/4+ℓ·32·(1+bitlen(γ_1-1))+ω+k}`
+/// **Output**: Signature, `σ ∈ 𝔹^{λ/4+ℓ·32·(1+bitlen(γ_1−1))+ω+k}`
 pub(crate) fn sig_encode<
     const CTEST: bool,
     const K: usize,
@@ -265,7 +265,7 @@ pub(crate) fn sig_encode<
 
     let mut sigma = [0u8; SIG_LEN];
 
-    // 1: sigma ← c_tilde
+    // 1: σ ← c̃
     sigma[..LAMBDA_DIV4].copy_from_slice(c_tilde);
 
     // 2: for i from 0 to ℓ − 1 do
@@ -273,7 +273,7 @@ pub(crate) fn sig_encode<
     let step = 32 * (1 + bit_length(gamma1 - 1));
     for i in 0..L {
         //
-        // 3: σ ← σ || BitPack (z[i], γ_1 − 1, γ_1)  (note: this checks the range of z)
+        // 3: σ ← σ || BitPack (z[i], γ_1 − 1, γ_1)  (note: a debug build checks the range of z)
         bit_pack(&z[i], gamma1 - 1, gamma1, &mut sigma[start + i * step..start + (i + 1) * step]);
 
         // 4: end for
@@ -292,8 +292,8 @@ pub(crate) fn sig_encode<
 ///
 /// Used in `ml_dsa::verify_internal()` with untrusted input.
 ///
-/// **Input**:  Signature, `σ ∈ B^{λ/4+ℓ·32·(1+bitlen(γ_1-1))+ω+k}` <br>
-/// **Output**: `c_tilde ∈ B^{λ/4}`,
+/// **Input**:  Signature, `σ ∈ 𝔹^{λ/4+ℓ·32·(1+bitlen(γ_1−1))+ω+k}` <br>
+/// **Output**: `c̃ ∈ 𝔹^{λ/4}` (`c_tilde`),
 ///             `z ∈ R^ℓ` with coefficients in `[−γ_1 + 1, γ_1]`,
 ///             `h ∈ R^k_2` or `⊥`. <br>
 ///
@@ -317,7 +317,7 @@ pub(crate) fn sig_decode<
     let mut c_tilde = [0u8; LAMBDA_DIV4];
     let mut z: [R; L] = [R0; L];
 
-    // 1: (c_tilde, x_0, ... , x_{ℓ−1}, y) ∈ B^{λ/4} × (B^{32·(1+bitlen(γ_1−1))})^ℓ × B^{ω+k} ← σ
+    // 1: (c̃, x_0, ... , x_{ℓ−1}, y) ∈ 𝔹^{λ/4} × (𝔹^{32·(1+bitlen(γ_1−1))})^ℓ × 𝔹^{ω+k} ← σ
     c_tilde[0..LAMBDA_DIV4].copy_from_slice(&sigma[0..LAMBDA_DIV4]);
 
     // 2: for i from 0 to ℓ − 1 do
@@ -325,7 +325,7 @@ pub(crate) fn sig_decode<
     let step = 32 * (bit_length(gamma1 - 1) + 1);
     for i in 0..L {
         //
-        // 3: z[i] ← BitUnpack(xi, γ1 − 1, γ1)    ▷ This is always in the correct range, as γ1 is a power of 2
+        // 3: z[i] ← BitUnpack(xi, γ1 − 1, γ1) ▷ this is in the correct range, as γ1 is a power of 2
         bit_unpack(&sigma[start + i * step..start + (i + 1) * step], gamma1 - 1, gamma1, &mut z[i]);
 
         // 4: end for
@@ -334,7 +334,7 @@ pub(crate) fn sig_decode<
     // 5: h ← HintBitUnpack(y)
     let h = hint_bit_unpack::<K>(omega, &sigma[start + L * step..])?;
 
-    // 6: return (c_tilde, z, h)    ▷ a malformed hint has already returned ⊥, as an error
+    // 6: return (c̃, z, h)    ▷ a malformed hint has already returned ⊥, as an error
     Ok((c_tilde, z, h))
 }
 
@@ -345,7 +345,7 @@ pub(crate) fn sig_decode<
 /// Used in `ml_dsa::sign_internal()` and `ml_dsa::verify_internal()`, and not exposed to untrusted input.
 ///
 /// **Input**: `w1 ∈ R^k` with coefficients in `[0, (q − 1)/(2γ_2) − 1]`.
-/// **Output**: A byte string representation, `w1_tilde ∈ B^{32·k·bitlen((q-1)/(2γ2)−1)}`.
+/// **Output**: A byte string representation, `w̃1 ∈ 𝔹^{32·k·bitlen((q−1)/(2γ2)−1)}` (`w1_tilde`).
 pub(crate) fn w1_encode<const K: usize>(gamma2: i32, w1: &[R; K], w1_tilde: &mut [u8]) {
     #[allow(clippy::integer_division_remainder_used)]
     let qm1_d_2g_m1 = (Q - 1) / (2 * gamma2) - 1;
@@ -356,19 +356,19 @@ pub(crate) fn w1_encode<const K: usize>(gamma2: i32, w1: &[R; K], w1_tilde: &mut
     );
     debug_assert!(w1.iter().all(|r| is_in_range(r, 0, qm1_d_2g_m1)), "Alg 28: w1 out of range");
 
-    // 1: w1_tilde ← ()
+    // 1: w̃1 ← ()
 
     // 2: for i from 0 to k − 1 do
     let step = 32 * bit_length(qm1_d_2g_m1);
     for i in 0..K {
         //
-        // 3: w1_tilde ← w1_tilde || SimpleBitPack (w1[i], (q − 1)/(2γ2) − 1)
+        // 3: w̃1 ← w̃1 || SimpleBitPack (w1[i], (q − 1)/(2γ2) − 1)
         simple_bit_pack(&w1[i], qm1_d_2g_m1, &mut w1_tilde[i * step..(i + 1) * step]);
 
         // 4: end for
     }
 
-    // 5: return w1_tilde
+    // 5: return w̃1 (written in place)
 }
 
 

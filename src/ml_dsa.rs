@@ -1,4 +1,5 @@
-// This file implements functionality from FIPS 204 sections 6/7: Key Generation, Signing, Verification
+// This file implements functionality from FIPS 204 sections 5.1 and 6 (Algorithms 1 and 6 to 8):
+// Key Generation, Signing, Verification
 
 use crate::encodings::{pk_decode, pk_encode, sig_decode, sig_encode, sk_decode, w1_encode};
 use crate::hashing::{
@@ -21,7 +22,8 @@ use zeroize::Zeroizing;
 /// limit below 814, and NIST's list of potential corrections of 31 July 2026 raises that to 821. A
 /// correct key reaches it with probability about 2^−256 or less. Without a limit, signing might
 /// never end with a key whose t0 does not match its other parts, but `expand_private()` does not
-/// load such a key. The limit also keeps the 16-bit counter κ from wrapping.
+/// load such a key. The limit also keeps the 16-bit counter κ from wrapping. Appendix C would
+/// rather have none ("should not bound") and allows one ("may", as does footnote 10 on page 23).
 const MAX_SIGN_ATTEMPTS: usize = 821;
 
 
@@ -29,8 +31,8 @@ const MAX_SIGN_ATTEMPTS: usize = 821;
 /// Generates a public-private key pair.
 ///
 /// **Input**: `rng` a cryptographically-secure random number generator. <br>
-/// **Output**: Public key, `pk ∈ B^{32+32·k·(bitlen(q−1)−d)}`, and
-///             private key, `sk ∈ B^{32+32+64+32·((ℓ+k)·bitlen(2·η)+d·k)}`
+/// **Output**: Public key, `pk ∈ 𝔹^{32+32·k·(bitlen(q−1)−d)}`, and
+///             private key, `sk ∈ 𝔹^{32+32+64+32·((ℓ+k)·bitlen(2·η)+d·k)}`
 ///
 /// `xi` is where the seed goes, and the caller wipes it (FIPS 204 §3.6.3): with nothing to clean up
 /// here, the compiler writes both keys straight into the result, without one more copy of them.
@@ -41,7 +43,7 @@ pub(crate) fn key_gen<const CTEST: bool, const K: usize, const L: usize, const P
     rng: &mut dyn RngCore, eta: i32, xi: &mut [u8; 32],
 ) -> Result<(PublicKey<K, L>, PrivateKey<K, L>), &'static str> {
     //
-    // 1: ξ ← B^{32}    ▷ Choose random seed
+    // 1: ξ ← 𝔹^{32}    ▷ choose random seed
     // 2: if ξ = NULL then
     // 3:   return ⊥    ▷ return an error indication if random bit generation failed
     // 4: end if
@@ -53,11 +55,11 @@ pub(crate) fn key_gen<const CTEST: bool, const K: usize, const L: usize, const P
 
 
 /// # Algorithm 6: `ML-DSA.KeyGen_internal(ξ)` on page 23.
-/// Generates a public-private key pair.
+/// Generates a public-private key pair from a seed.
 ///
-/// **Input**: Seed `ξ ∈ B^{32}` (`xi`). <br>
-/// **Output**: Public key, `pk ∈ B^{32+32·k·(bitlen(q−1)−d)}`, and
-///             private key, `sk ∈ B^{32+32+64+32·((ℓ+k)·bitlen(2·η)+d·k)}`
+/// **Input**: Seed `ξ ∈ 𝔹^{32}` (`xi`). <br>
+/// **Output**: Public key, `pk ∈ 𝔹^{32+32·k·(bitlen(q−1)−d)}`, and
+///             private key, `sk ∈ 𝔹^{32+32+64+32·((ℓ+k)·bitlen(2·η)+d·k)}`
 pub(crate) fn key_gen_internal<
     const CTEST: bool,
     const K: usize,
@@ -67,7 +69,7 @@ pub(crate) fn key_gen_internal<
     eta: i32, xi: &[u8; 32],
 ) -> (PublicKey<K, L>, PrivateKey<K, L>) {
     //
-    // 1: (rho, rho′, 𝐾) ∈ 𝔹^{32} × 𝔹^{64} × 𝔹^{32} ← H(𝜉||IntegerToBytes(𝑘,1)||IntegerToBytes(ℓ,1),128)
+    // 1: (ρ, ρ′, K) ∈ 𝔹^{32} × 𝔹^{64} × 𝔹^{32} ← H(ξ||IntegerToBytes(k,1)||IntegerToBytes(ℓ,1),128)
     // ρ′ and K are wiped when they go out of scope (FIPS 204 §3.6.3); K is copied into sk
     let mut h2 = Zeroizing::new([0u8; 128]);
     shake256_wiped([xi, &[K.to_le_bytes()[0]], &[L.to_le_bytes()[0]]], &mut h2[..]);
@@ -75,7 +77,7 @@ pub(crate) fn key_gen_internal<
     let rho_prime: &[u8; 64] = h2[32..96].try_into().expect("Alg 6: try_into fail");
     let cap_k: &[u8; 32] = h2[96..128].try_into().expect("Alg 6: try_into fail");
 
-    // There is effectively no step 2 due to formatting error in spec
+    // 2:    ▷ expand seed (in the standard this remark on step 1 has a line of its own)
 
     // 4: (s_1, s_2) ← ExpandS(ρ′)
     let mut s_1 = [R0; L];
@@ -92,18 +94,19 @@ pub(crate) fn key_gen_internal<
         s_2_hat: [T0; K],
         t_0_hat: [T0; K],
     };
-    ntt_into(&s_1, &mut sk.s_1_hat); // also step 2 of Algorithm 7
+    ntt_into(&s_1, &mut sk.s_1_hat); // NTT(s_1) of step 5; also step 2 of Algorithm 7
 
-    // 3: cap_a_hat ← ExpandA(ρ)    ▷ A is generated and stored in NTT representation as Â
-    // 5: t ← NTT−1(cap_a_hat ◦ NTT(s_1)) + s_2    ▷ Compute t = As1 + s2
-    // 6: (t_1, t_0) ← Power2Round(t)    ▷ Compress t
+    // 3: Â ← ExpandA(ρ)    ▷ A is generated and stored in NTT representation as Â
+    // 5: t ← NTT−1(Â ∘ NTT(s_1)) + s_2    ▷ compute t = As1 + s2
+    // 6: (t_1, t_0) ← Power2Round(t)    ▷ compress t
+    // Row by row, in `t_row()`: Â is sampled as it is used, and is never held as a whole
     let mut t_1 = [R0; K];
     let mut t_0 = [R0; K];
     for i in 0..K {
         (t_1[i], t_0[i]) = t_row::<CTEST, L>(&rho, i, &sk.s_1_hat, &s_2[i]);
     }
 
-    // There is effectively no step 7 due to formatting error in spec
+    // 7:    ▷ PowerTwoRound [sic] is applied componentwise (see explanatory text in Section 7.4)
 
     // 8: pk ← pkEncode(ρ, t_1)
     // 9: tr ← H(pk, 64)
@@ -112,7 +115,7 @@ pub(crate) fn key_gen_internal<
     sk.tr = pk.tr;
 
     // 10: sk ← skEncode(ρ, K, tr, s_1, s_2, t_0)     ▷ K and tr are for use in signing
-    // The sk struct has pre-computes rather than byte array; see deserialize process for latter
+    // The sk struct has pre-computes rather than byte array; see `to_bytes()` in lib.rs for latter
 
     // Precompute the last term of algorithm 8 `Verify_internal()` step 9 on page 27
     // 9: 𝐰′Approx ← NTT−1(Â ∘ NTT(𝐳) − NTT(𝑐) ∘ NTT(𝐭1 ⋅ 2^𝑑))    ▷ 𝐰′Approx = 𝐀𝐳 − 𝑐𝐭1 ⋅ 2^𝑑
@@ -120,21 +123,21 @@ pub(crate) fn key_gen_internal<
 
     // Now we shift to Algorithm 7 `Sign_internal()` on page 25
 
-    // 2: s_1_hat ← NTT(s_1)
+    // 2: ŝ_1 ← NTT(s_1)
     // --> calculated above
 
-    // 3: s_2_hat ← NTT(s_2)
+    // 3: ŝ_2 ← NTT(s_2)
     ntt_into(&s_2, &mut sk.s_2_hat);
 
-    // 4: t_0_hat ← NTT(t_0)
+    // 4: t̂_0 ← NTT(t_0)
     ntt_into(&t_0, &mut sk.t_0_hat);
 
-    // 11: return (pk, sk)
+    // 11: return (pk, sk)    ▷ of Algorithm 6 again
     (pk, sk)
 }
 
 
-/// Row `i` of `(t_1, t_0) ← Power2Round(NTT−1(Â ∘ NTT(s_1)) + s_2, d)`: steps 3, 5 and 6 of
+/// Row `i` of `(t_1, t_0) ← Power2Round(NTT−1(Â ∘ NTT(s_1)) + s_2)`: steps 3, 5 and 6 of
 /// Algorithm 6. Callers go row by row, which takes less stack than whole vectors.
 fn t_row<const CTEST: bool, const L: usize>(
     rho: &[u8; 32], i: usize, s_1_hat: &[T; L], s_2: &R,
@@ -157,6 +160,7 @@ fn ntt_t1_d2<const K: usize>(t_1: &[R; K]) -> [T; K] {
 /// Message representative 𝜇 ← H(BytesToBits(𝑡𝑟)||𝑀′, 64), step 6 of Algorithm 7 and step 7 of
 /// Algorithm 8. The input is all of `head` and then all of `tail`, so nothing is concatenated. The
 /// message of pure ML-DSA, which may be in parts, is passed in `tail`.
+/// Absorbing the parts in order gives the same hash as their concatenation (FIPS 204 §3.7).
 // Callers build `head` before the closure that calls this. When it was built inside, rustc 1.87 to
 // 1.91 were seen to pass a wrong length of `ctx` on RISC-V at opt-level "z" (LLVM bug, fixed in
 // llvm-project #177126).
@@ -178,8 +182,8 @@ pub(crate) fn mu(head: &[&[u8]], tail: &[&[u8]]) -> [u8; 64] {
 ///
 /// # Errors
 /// Returns an error after `MAX_SIGN_ATTEMPTS` rejected attempts (FIPS 204 Appendix C).
-// Note the caller assembles M' and passes the message representative µ (step 6, see `mu()`),
-// so that pure, pre-hash, internal and external-µ signing all share this function.
+// Note the caller assembles M′ and passes the message representative μ (step 6, see `mu()`),
+// so that pure, pre-hash, internal and external-μ signing all share this function.
 // Further, a deserialized private key struct has a variety of pre-computed
 // elements ready-to-go.
 #[allow(clippy::similar_names, clippy::many_single_char_names, clippy::too_many_arguments)]
@@ -196,46 +200,47 @@ pub(crate) fn sign_internal<
 ) -> Result<[u8; SIG_LEN], &'static str> {
     //
     // 1: (ρ, K, tr, s_1, s_2, t_0) ← skDecode(sk)
-    // --> calculated in `expand_private()` near the bottom of this file
-    // Extract elements from private key (tr is used by the caller, for µ)
+    // --> calculated when the key was loaded (`expand_private()`) or made (`key_gen_internal()`)
+    // Extract elements from private key (tr is used by the caller, for μ)
     let PrivateKey { rho, cap_k, tr: _, s_1_hat, s_2_hat, t_0_hat } = esk;
     //
-    // 2: s_1_hat ← NTT(s_1)
+    // 2: ŝ_1 ← NTT(s_1)    ▷ `s_1_hat`
     // --> extracted from the private key struct above
     //
-    // 3: s_2_hat ← NTT(s_2)
+    // 3: ŝ_2 ← NTT(s_2)    ▷ `s_2_hat`
     // --> extracted from the private key struct above
     //
-    // 4: t_0_hat ← NTT(t_0)
+    // 4: t̂_0 ← NTT(t_0)    ▷ `t_0_hat`
     // --> extracted from the private key struct above
     //
-    // 5: cap_a_hat ← ExpandA(ρ)    ▷ A is generated and stored in NTT representation as Â
-    // Only signing keeps it as a whole: every attempt needs all of it.
+    // 5: Â ← ExpandA(ρ)    ▷ A is generated and stored in NTT representation as Â
+    // Only signing keeps it as a whole (`cap_a_hat`): every attempt needs all of it.
     let mut cap_a_hat = [const { [T0; L] }; K];
     expand_a::<CTEST, K, L>(rho, &mut cap_a_hat);
 
-    // 6: 𝜇 ← H(BytesToBits(𝑡𝑟)||𝑀′, 64)    ▷ Compute message representative µ
+    // 6: μ ← H(BytesToBits(tr)||M′, 64)    ▷ message representative that may optionally be
+    //    computed in a different cryptographic module
     // --> computed by the caller with `mu()` and passed in
 
-    // 7: ρ″ ← H(K || rnd || µ, 64)    ▷ Compute private random seed
+    // 7: ρ″ ← H(K || rnd || μ, 64)    ▷ compute private random seed; ρ″ is `rho_prime` here
     // ρ″ is wiped when it goes out of scope (FIPS 204 §3.6.3)
     let mut rho_prime = Zeroizing::new([0u8; 64]);
     shake256_wiped([cap_k, rnd, mu], &mut rho_prime[..]);
 
-    // 8: κ ← 0    ▷ Initialize counter κ
+    // 8: κ ← 0    ▷ initialize counter κ
     // 9: (z, h) ← ⊥    ▷ we will handle ⊥ inline with 'continue'
-    // 10: while (z, h) = ⊥ do    ▷ Rejection sampling loop (with continue for ⊥)
-    // 31: κ ← κ + ℓ    ▷ Increment counter
+    // 10: while (z, h) = ⊥ do    ▷ rejection sampling loop (with continue for ⊥)
+    // 31: κ ← κ + ℓ    ▷ increment counter
     for kappa in (0u16..).step_by(L).take(MAX_SIGN_ATTEMPTS) {
         //
         // From here to step 26, `y`, `w`, `z`, `r0` and `c_t_0` are written where they stay, and so
         // wiped there when they are dropped; see `ntt_into()`.
         //
-        // 11: y ← ExpandMask(ρ″, κ)
+        // 11: y ∈ R_q^ℓ ← ExpandMask(ρ″, κ)
         let mut y = [R0; L];
         expand_mask(gamma1, &rho_prime, kappa, &mut y);
 
-        // 12: w ← NTT−1(cap_a_hat ◦ NTT(y))
+        // 12: w ← NTT−1(Â ∘ NTT(y))
         let mut w = [R0; K];
         {
             let mut y_hat = [T0; L];
@@ -245,30 +250,30 @@ pub(crate) fn sign_internal<
             inv_ntt_into(&ay_hat, &mut w);
         }
 
-        // 13: w_1 ← HighBits(w)    ▷ Signer’s commitment
+        // 13: w_1 ← HighBits(w)    ▷ signer’s commitment
         let w_1: [R; K] =
             core::array::from_fn(|k| R(core::array::from_fn(|n| high_bits(gamma2, w[k].0[n]))));
 
-        // There is effectively no step 14 due to formatting oddity in spec
+        // 14:    ▷ HighBits is applied componentwise (see explanatory text in Section 7.4)
 
-        // 15: c_tilde ← H(mu||w1Encode(w_1), 𝜆/4)    ▷ commitment hash
+        // 15: c̃ ← H(μ||w1Encode(w_1), λ/4)    ▷ commitment hash
         let mut w1_tilde = [0u8; W1_LEN];
         w1_encode::<K>(gamma2, &w_1, &mut w1_tilde);
         let mut h15 = h256_xof(&[mu, &w1_tilde]);
         let mut c_tilde = [0u8; LAMBDA_DIV4];
         h15.read(&mut c_tilde);
 
-        // 16: c ∈ 𝑅𝑞 ← SampleInBall(c_tilde)    ▷ Verifier’s challenge
+        // 16: c ∈ R_q ← SampleInBall(c̃)    ▷ verifier’s challenge
         let c: R = sample_in_ball::<CTEST>(tau, &c_tilde);
 
-        // 17: c_hat ← NTT(c)
+        // 17: ĉ ← NTT(c)
         let c_hat: &T = &ntt(&[c])[0];
 
-        // 18: ⟨⟨c_s_1⟩⟩ ← NTT−1(c_hat ◦ s_1_hat)    ▷ in `z`, where step 20 adds y
+        // 18: ⟨⟨cs_1⟩⟩ ← NTT−1(ĉ ∘ ŝ_1)    ▷ in `z`, where step 20 adds y
         let mut z = [R0; L];
         challenge_times(c_hat, s_1_hat, &mut z);
 
-        // 19: ⟨⟨c_s_2⟩⟩ ← NTT−1(c_hat ◦ s_2_hat)    ▷ in `r0`, which step 21 replaces
+        // 19: ⟨⟨cs_2⟩⟩ ← NTT−1(ĉ ∘ ŝ_2)    ▷ in `r0`, which step 21 replaces
         let mut r0 = [R0; K];
         challenge_times(c_hat, s_2_hat, &mut r0);
 
@@ -276,7 +281,7 @@ pub(crate) fn sign_internal<
         // the limits of an i32. The arithmetic wraps, as in `partial_reduce32()`, so that a release
         // build with overflow checks on has no overflow-check branch on these values.
         //
-        // 20: z ← y + ⟨⟨c_s_1⟩⟩    ▷ Signer’s response
+        // 20: z ← y + ⟨⟨cs_1⟩⟩    ▷ signer’s response
         for l in 0..L {
             // Form required by formal verification: an index, not `zip()`
             for (n, z) in z[l].0.iter_mut().enumerate() {
@@ -284,7 +289,7 @@ pub(crate) fn sign_internal<
             }
         }
 
-        // 21: r0 ← LowBits(w − ⟨⟨c_s_2⟩⟩)    ▷ w keeps the difference, for step 26
+        // 21: r0 ← LowBits(w − ⟨⟨cs_2⟩⟩)    ▷ w keeps the difference, for step 26
         for k in 0..K {
             // Form required by formal verification: an index, not `zip()`
             for (n, r0) in r0[k].0.iter_mut().enumerate() {
@@ -293,9 +298,9 @@ pub(crate) fn sign_internal<
             }
         }
 
-        // There is effectively no step 22 due to formatting oddity in spec
+        // 22:    ▷ LowBits is applied componentwise (see explanatory text in Section 7.4)
 
-        // 23: if ||z||∞ ≥ Gamma1 − β or ||r0||∞ ≥ Gamma2 − β then (z, h) ← ⊥    ▷ Validity checks
+        // 23: if ||z||∞ ≥ γ1 − β or ||r0||∞ ≥ γ2 − β then (z, h) ← ⊥    ▷ validity checks
         // An attempt whose z is rejected must show no more than that, so it ends before the norm of
         // r0 is computed. Later tests may show their results: an accepted z and its c are
         // independent of the key, and w − c·s2 = Az − c·t (CRYSTALS-Dilithium v3.1, appendix B).
@@ -311,11 +316,11 @@ pub(crate) fn sign_internal<
             // 24: else  ... not needed with 'continue'
         }
 
-        // 25: ⟨⟨c_t_0⟩⟩ ← NTT−1(c_hat ◦ t_hat_0)
+        // 25: ⟨⟨ct_0⟩⟩ ← NTT−1(ĉ ∘ t̂_0)    ▷ `c_t_0`
         let mut c_t_0 = [R0; K];
         challenge_times(c_hat, t_0_hat, &mut c_t_0);
 
-        // 26: h ← MakeHint(−⟨⟨c_t_0⟩⟩, w − ⟨⟨c_s_2⟩⟩ + ⟨⟨c_t_0⟩⟩)    ▷ Signer’s hint
+        // 26: h ← MakeHint(−⟨⟨ct_0⟩⟩, w − ⟨⟨cs_2⟩⟩ + ⟨⟨ct_0⟩⟩)    ▷ Signer’s hint
         let h: [R; K] = core::array::from_fn(|k| {
             R(core::array::from_fn(|n| {
                 make_hint(
@@ -326,14 +331,14 @@ pub(crate) fn sign_internal<
             }))
         });
 
-        // There is effectively no step 27 due to formatting oddity in spec
+        // 27:    ▷ MakeHint is applied componentwise (see explanatory text in Section 7.4)
 
         // If c·t0 is too large, the `||` below skips counting the hints, so the time shows which
         // test failed. That test depends only on c and t0, and t0 need not be regarded as secret
         // (FIPS 204 §6.1). It can fail only for ML-DSA-44 (elsewhere τ·2^12 < γ2), in about 7 of
         // 10^9 attempts that reach it.
         //
-        // 28: if ||⟨⟨c_t_0⟩⟩||∞ ≥ Gamma2 or the number of 1’s in h is greater than ω, then (z, h) ← ⊥
+        // 28: if ||⟨⟨ct_0⟩⟩||∞ ≥ γ2 or the number of 1’s in h is greater than ω, then (z, h) ← ⊥
         // CTEST is used only for constant-time measurements via `dudect`
         if !CTEST
             && ((infinity_norm(&c_t_0) >= gamma2)
@@ -347,7 +352,7 @@ pub(crate) fn sign_internal<
         // 30: end if  (not needed as ⊥-related logic uses continue)
 
         // if we made it here, we passed the 'continue' conditions, so have a solution
-        // 33: σ ← sigEncode(c_tilde, z mod± q, h)
+        // 33: σ ← sigEncode(c̃, z mod± q, h)
         // 34: return σ
         center(&mut z);
         return Ok(sig_encode::<CTEST, K, L, LAMBDA_DIV4, SIG_LEN>(
@@ -362,9 +367,11 @@ pub(crate) fn sign_internal<
 }
 
 
-/// ⟨⟨c·s⟩⟩ ← NTT−1(ĉ ◦ ŝ), for steps 18, 19 and 25 of signing. The product with `s_1` or `s_2` gives
-/// that vector away, so it is written in place; see `ntt_into()`. One polynomial after the other
-/// takes less stack than whole vectors.
+/// ⟨⟨c·s⟩⟩ ← NTT−1(ĉ ∘ ŝ), for steps 18, 19 and 25 of signing. The product with `s_1` or `s_2`
+/// gives that vector away, so it is written in place; see `ntt_into()`. One polynomial after the
+/// other takes less stack than whole vectors.
+/// `ĉ ∘ ŝ` is Algorithm 47, `ScalarVectorNTT(ĉ, v̂)`; each product keeps a factor 2^−32 from
+/// `mont_reduce()`, which `inv_ntt_into()` takes out.
 fn challenge_times<const N: usize>(c_hat: &T, s_hat: &[T; N], out: &mut [R; N]) {
     // Form required by formal verification: an index, not `zip()`
     for (k, out) in out.iter_mut().enumerate() {
@@ -384,8 +391,8 @@ fn challenge_times<const N: usize>(c_hat: &T, s_hat: &[T; N], out: &mut [R; N]) 
 ///             message 𝑀′ ∈ {0, 1}∗,
 ///             Signature 𝜎 ∈ 𝔹^{𝜆/4+ℓ⋅32⋅(1+bitlen(𝛾1 −1))+𝜔+𝑘}. <br>
 /// **Output**: Boolean
-// Note the caller assembles M' and passes the message representative µ (step 7, see `mu()`),
-// so that pure, pre-hash, internal and external-µ verification all share this function.
+// Note the caller assembles M′ and passes the message representative μ (step 7, see `mu()`),
+// so that pure, pre-hash, internal and external-μ verification all share this function.
 // Further, a deserialized public key struct has a variety of pre-computed
 // elements ready-to-go.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -400,34 +407,38 @@ pub(crate) fn verify_internal<
     mu: &[u8; 64], sig: &[u8; SIG_LEN],
 ) -> bool {
     //
-    // 1: (ρ, t_1) ← pkDecode(pk)  pull out pre-computed elements
+    // 1: (ρ, t_1) ← pkDecode(pk)    ▷ pull out pre-computed elements
     let PublicKey { rho, tr: _, t1_d2_hat } = epk;
 
-    // 2: (c_tilde, z, h) ← sigDecode(σ)    ▷ Signer’s commitment hash c_tilde, response z and hint h
+    // 2: (c̃, z, h) ← sigDecode(σ)    ▷ signer’s commitment hash c̃, response z, and hint h
     let Ok((c_tilde, z, h)): Result<([u8; LAMBDA_DIV4], [R; L], [R; K]), &'static str> =
         sig_decode(gamma1, omega, sig)
     else {
         return false;
     };
 
-    // 3: if h = ⊥ then return false     ▷ `sig_decode()` has returned an error for such a hint
+    // 3: if h = ⊥ then return false    ▷ hint was not properly encoded
+    // --> done above, in the `else`: `sig_decode()` returns an error for such a hint
     // 4: end if
 
     debug_assert!(infinity_norm(&z) <= gamma1, "Alg 8: i_norm out of range"); // Fuzz target
 
 
     // 6: tr ← H(pk, 64)
-    // --> extracted from public key pre-computes, and used by the caller for µ
+    // --> extracted from public key pre-computes, and used by the caller for μ
 
-    // 7: 𝜇 ← (H(BytesToBits(tr)||𝑀′, 64))    ▷ Compute message representative µ
+    // 7: μ ← (H(BytesToBits(tr)||M′, 64))    ▷ message representative that may optionally be
+    //    computed in a different cryptographic module
     // --> computed by the caller with `mu()` and passed in
 
-    // 8: c ∈ 𝑅𝑞 ← SampleInBall(c_tilde)    ▷ Compute verifier’s challenge from c_tilde
+    // 8: c ∈ R_q ← SampleInBall(c̃)    ▷ compute verifier’s challenge from c̃
     let c: R = sample_in_ball::<false>(tau, &c_tilde);
 
-    // 5: cap_a_hat ← ExpandA(ρ)    ▷ A is generated and stored in NTT representation as cap_A_hat
-    // 9: w′_Approx ← invNTT(cap_A_hat ◦ NTT(z) - NTT(c) ◦ NTT(t_1 · 2^d))    ▷ w′_Approx = Az − ct1·2^d
-    // 10: w′_1 ← UseHint(h, w′_Approx)    ▷ Reconstruction of signer’s commitment
+    // 5: Â ← ExpandA(ρ)    ▷ A is generated and stored in NTT representation as Â
+    // 9: w′Approx ← NTT−1(Â ∘ NTT(z) − NTT(c) ∘ NTT(t_1 ⋅ 2^d))    ▷ w′Approx = Az − ct1 ⋅ 2^d
+    // 10: w′_1 ← UseHint(h, w′Approx)    ▷ reconstruction of signer’s commitment
+    // Row by row (`wp_approx`, `wp_1`): `expand_a_mul()` samples row k of Â and multiplies it with
+    // NTT(z). Each product in T_q has a factor 2^−32 from `mont_reduce()`; `inv_ntt()` removes it.
     let z_hat: [T; L] = ntt(&z);
     let c_hat: &T = &ntt(&[c])[0];
     let mut wp_1 = [R0; K];
@@ -442,16 +453,16 @@ pub(crate) fn verify_internal<
         wp_1[k] = R(core::array::from_fn(|n| use_hint(gamma2, h[k].0[n], wp_approx[0].0[n])));
     }
 
-    // There is effectively no step 11 due to formatting oddity in spec
+    // 11:    ▷ UseHint is applied componentwise (see explanatory text in Section 7.4)
 
-    // 12: c_tilde_′ ← H(µ || w1Encode(w′_1), λ/4)     ▷ Hash it; this should match c_tilde
+    // 12: c̃′ ← H(μ||w1Encode(w′_1), λ/4)    ▷ hash it; this should match c̃
     let mut tmp = [0u8; W1_LEN];
     w1_encode::<K>(gamma2, &wp_1, &mut tmp);
     let mut h12 = h256_xof(&[mu, &tmp]);
     let mut c_tilde_p = [0u8; LAMBDA_DIV4];
     h12.read(&mut c_tilde_p);
 
-    // 13: return [[ ||z||∞ < γ1 −β]] and [[c_tilde = c_tilde_′]]
+    // 13: return [[ ||z||∞ < γ1 − β]] and [[c̃ = c̃′]]
     let left = infinity_norm(&z) < (gamma1 - beta);
     let right = c_tilde == c_tilde_p; // verify() is not CT
     left && right
@@ -472,6 +483,7 @@ pub(crate) fn expand_private<
     eta: i32, sk: &[u8; SK_LEN],
 ) -> Result<PrivateKey<K, L>, &'static str> {
     //
+    // Steps 1 to 4 of Algorithm 7 `Sign_internal()`, done once, when the key is loaded:
     // 1: (ρ, K, tr, s_1, s_2, t_0) ← skDecode(sk)
     let mut s_1 = [R0; L];
     let mut s_2 = [R0; K];
@@ -487,7 +499,7 @@ pub(crate) fn expand_private<
         t_0_hat: [T0; K],
     };
 
-    // 2: s_hat_1 ← NTT(s_1)
+    // 2: ŝ_1 ← NTT(s_1)
     ntt_into(&s_1, &mut key.s_1_hat);
 
     // Beyond FIPS 204: the parts of the key must agree. t = A·s1 + s2 is recomputed as in key
@@ -513,10 +525,10 @@ pub(crate) fn expand_private<
         ensure!(tr_calc == *tr, "Alg 25: tr does not match the public key");
     }
 
-    // 3: s_hat_2 ← NTT(s_2)
+    // 3: ŝ_2 ← NTT(s_2)
     ntt_into(&s_2, &mut key.s_2_hat);
 
-    // 4: t_hat_0 ← NTT(t_0)
+    // 4: t̂_0 ← NTT(t_0)
     ntt_into(&t_0, &mut key.t_0_hat);
 
     Ok(key)
@@ -529,6 +541,8 @@ pub(crate) fn expand_public<const K: usize, const L: usize, const PK_LEN: usize>
     pk: &[u8; PK_LEN],
 ) -> PublicKey<K, L> {
     //
+    // Steps 1 and 6 of Algorithm 8 `Verify_internal()`, and a part of step 9, done once, when the
+    // key is loaded:
     // 1: (ρ,t_1) ← pkDecode(pk)
     let (rho, t_1): (&[u8; 32], [R; K]) = pk_decode(pk);
 
@@ -555,18 +569,20 @@ pub(crate) fn private_to_public_key<const K: usize, const L: usize>(
     let mut s_2 = [R0; K];
     undo_ntt(s_2_hat, &mut s_2);
 
-    // 5: t ← NTT−1(cap_a_hat ◦ NTT(s_1)) + s_2    ▷ Compute t = As1 + s2
-    // 6: (t_1, t_0) ← Power2Round(t)    ▷ Compress t
+    // Algorithm 6 `KeyGen_internal()` again, from the parts of the private key:
+    // 3: Â ← ExpandA(ρ)    ▷ A is generated and stored in NTT representation as Â
+    // 5: t ← NTT−1(Â ∘ NTT(s_1)) + s_2    ▷ compute t = As1 + s2
+    // 6: (t_1, t_0) ← Power2Round(t)    ▷ compress t
     let mut t_1 = [R0; K];
     for i in 0..K {
         (t_1[i], _) = t_row::<false, L>(rho, i, s_1_hat, &s_2[i]);
     }
 
-    // 8: pk ← pkEncode(ρ, t_1)
+    // 8: pk ← pkEncode(ρ, t_1)    ▷ not as bytes: the struct keeps ρ, and t_1 as NTT(t_1 ⋅ 2^d)
     // Algorithm 8, step 9, last term: 𝐰′Approx ← NTT−1(Â ∘ NTT(𝐳) − NTT(𝑐) ∘ NTT(𝐭1 ⋅ 2^𝑑))
     let t1_d2_hat: [T; K] = ntt_t1_d2(&t_1);
 
-    // 11: return pk
+    // 11: return (pk, sk)    ▷ pk alone, with the tr of step 9 from the private key
     PublicKey { rho: *rho, tr: *tr, t1_d2_hat }
 }
 
@@ -577,7 +593,7 @@ mod tests {
 
     // Signing stops after 821 attempts; see `MAX_SIGN_ATTEMPTS`. `expand_private()` rejects a key
     // whose t0 does not match, so the key is built here: ML-DSA-44, with each t0 coefficient 2^12
-    // or −2^12 + 1 at random. With this µ and rnd 12 every attempt is rejected.
+    // or −2^12 + 1 at random. With this μ and rnd 12 every attempt is rejected.
     #[test]
     fn sign_attempt_limit_44() {
         let (_pk, mut sk) = key_gen_internal::<false, 4, 4, 1312>(2, &[9u8; 32]);

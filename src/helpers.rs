@@ -5,8 +5,8 @@ use zeroize::Zeroize;
 // Some arith routines leverage dilithium https://github.com/PQClean/PQClean/tree/master/crypto_sign
 
 
-// # Algorithm 43 `BitRev8()` is not implemented; zetas are pulled from pre-computed table
-// `ZETA_TABLE_MONT`; see below (near end)
+// # Algorithm 43 `BitRev8(m)` on page 44 is not implemented; zetas are pulled from pre-computed
+// table `ZETA_TABLE_MONT`, which `reverse_bits()` puts in bit-reversed order; see below (near end)
 
 /// # Macro ensure!()
 /// If the condition is not met, return an error Result. Borrowed from the `anyhow` crate.
@@ -148,6 +148,7 @@ pub(crate) const fn partial_reduce32(a: i32) -> i32 {
 pub(crate) fn neg_mask(x: i32) -> i32 { core::hint::black_box(core::hint::black_box(x) >> 31) }
 
 
+/// Fully reduce a signed 32-bit value: `a mod q` (section 2.3, page 6), in `[0, q)`
 // Not `const`: `neg_mask()` uses `black_box`, which is `const` only from Rust 1.86 (MSRV is 1.85).
 pub(crate) fn full_reduce32(a: i32) -> i32 {
     debug_assert!(a.abs() < 2_143_289_344, "full_reduce32 input");
@@ -159,13 +160,13 @@ pub(crate) fn full_reduce32(a: i32) -> i32 {
 
 
 // Note: this is only used on 'fixed' security parameters (not secret values), so as not to impact CT
-/// Bit length required to express `a` in bits
+/// Bit length required to express `x` in bits: `bitlen x` (section 2.3, page 6)
 pub(crate) const fn bit_length(x: i32) -> usize { x.ilog2() as usize + 1 }
 
 
-/// Mod +/- see definition on page 6.
+/// Mod +/- for `α = q`; see definition on page 6.
 /// If `α` is a positive integer and `m ∈ Z` or `m ∈ Z_α` , then m mod± α denotes the unique
-/// element `m′ ∈ Z` in the range `−α/2 < m′ ≤ α/2` such that `m` and `m′` are congruent
+/// element `m′ ∈ Z` in the range `−⌈α/2⌉ < m′ ≤ ⌊α/2⌋` such that `m` and `m′` are congruent
 /// modulo `α`.  'ready to optimize'
 pub(crate) fn center_mod(m: i32) -> i32 {
     debug_assert!(m.abs() < 2_143_289_344, "center_mod input"); // for clarity; caught in full_reduce32
@@ -187,25 +188,38 @@ pub(crate) fn center(w: &mut [R]) {
 }
 
 
-/// # Algorithm 48: `MatrixVectorNTT(M_hat, v_hat)` on page 46.
-/// Matrix by vector multiplication: `w_hat` = `A_hat` mul `u_hat`, times 2^−32; see `inv_ntt()`.
-/// The result is added to `w_hat`, which starts at zero; see `ntt_into()`.
+/// # Algorithm 48: `MatrixVectorNTT(M̂, v̂)` on page 46.
+/// Matrix by vector multiplication: ŵ = M̂ ∘ v̂, times 2^−32; see `inv_ntt()`. The result is added
+/// to `w_hat` (see `ntt_into()`), so step 1, ŵ ← 0^k, is the caller's; `expand_a_mul()` calls this
+/// once for each element of a row.
+///
+/// **Input**: `k, ℓ ∈ ℕ` (`K`, `L`), `M̂ ∈ T_q^{k×ℓ}` (`a_hat`), `v̂ ∈ T_q^ℓ` (`u_hat`). <br>
+/// **Output**: `ŵ ∈ T_q^k` (`w_hat`), to which the products are added.
 #[inline(never)]
 pub(crate) fn mat_vec_mul_into<const K: usize, const L: usize>(
     a_hat: &[[T; L]; K], u_hat: &[T; L], w_hat: &mut [T; K],
 ) {
+    // 1: ŵ ← 0^k    ▷ left to the caller: the products are added to `w_hat`
+    // 2: for i from 0 to k − 1 do
     for i in 0..K {
+        // 3: for j from 0 to ℓ − 1 do
         #[allow(clippy::needless_range_loop)] // clarity
         for j in 0..L {
+            // 4: ŵ[i] ← AddNTT(ŵ[i], MultiplyNTT(M̂[i, j], v̂[j]))
+            // Algorithms 44 and 45 in one loop: `mont_reduce()` multiplies; the sum is not reduced
             for (n, e) in w_hat[i].0.iter_mut().enumerate() {
                 *e += mont_reduce(i64::from(a_hat[i][j].0[n]) * i64::from(u_hat[j].0[n]));
             }
+            // 5: end for
         }
+        // 6: end for
     }
+    // 7: return ŵ (added in place)
 }
 
 
-/// The largest absolute value among the centered coefficients of `w`.
+/// The infinity norm `‖w‖∞` (section 2.3, page 6): the largest absolute value among the centered
+/// coefficients of `w`.
 // Signing calls this on `z`, `r0` and `c·t0`. Of these only an accepted `z` appears in the
 // signature; `r0`, `c·t0` and a rejected `z` are secret. So the absolute value and the maximum
 // are taken with masks, not with `.abs()` and `.max()`, which can compile to a branch on a
@@ -228,24 +242,27 @@ pub(crate) fn infinity_norm<const ROW: usize>(w: &[R; ROW]) -> i32 {
 }
 
 
-/// # Algorithm 49: MontgomeryReduce(𝑎) on page 50.
-/// Computes 𝑎 ⋅ 2−32 mod 𝑞.
+/// # Algorithm 49: `MontgomeryReduce(a)` on page 50.
+/// Computes a · 2^{−32} mod q.
 ///
-/// **Input**:  Integer 𝑎 with −2^{31}*𝑞 ≤ 𝑎 < 2^{31}*𝑞.
-/// **Output**: 𝑟 ≡ 𝑎 ⋅ 2^{−32} mod 𝑞, with −𝑞 < 𝑟 < 𝑞.
+/// **Input**:  Integer a with −2^{31}·q ≤ a < 2^{31}·q (the corrected range; see below). <br>
+/// **Output**: r ≡ a · 2^{−32} mod q, with −q < r < q.
 ///
 /// The result is `(a − t·q) / 2^32` for a `t` in `[−2^31, 2^31)`, so its magnitude is at most
 /// `(|a| + 2^31·q) / 2^32`. That is just over `q/2` when `|a|` is far below `2^31·q`, which is
 /// what bounds the outputs of `ntt()`. The result is inside `(−q, q)` for every `a` from
 /// `−2^31·q − q + 1` to `2^31·q − 1`, the range that the assertions accept; `2^31·q` would give
-/// `q`. FIPS 204 includes `2^31·q`, takes `t` unsigned and bounds the result by `2q`; NIST's list
-/// of potential corrections of 31 July 2026 corrects all three, as here.
+/// `q`. FIPS 204 includes `2^31·q`, does not say that `t` is signed and bounds the result by `2q`;
+/// NIST's list of potential corrections of 31 July 2026 corrects all three, as here.
 #[allow(clippy::cast_possible_truncation)] // a as i32, res as i32
 pub(crate) const fn mont_reduce(a: i64) -> i32 {
+    // 1: QINV ← 58728449    ▷ the inverse of q modulo 2^32
     const QINV: i32 = 58_728_449; // (Q * QINV) % 2**32 = 1
     debug_assert!(a >= -17_996_808_479_301_632, "mont_reduce input (a)");
     debug_assert!(a <= 17_996_808_470_921_215, "mont_reduce input (b)");
+    // 2: t ← ((a mod 2^32) · QINV) mod 2^32    ▷ signed, in [−2^31, 2^31)
     let t = (a as i32).wrapping_mul(QINV);
+    // 3: r ← (a − t · q)/2^32
     // `a − t·q` is a multiple of 2^32 (FIPS 204, Appendix A), so its upper half is also the
     // difference of the upper halves. Xtensa has no carry flag, and there rustc compiles the
     // borrow of the full subtraction into a branch on whether the lower half of `a` is zero.
@@ -256,6 +273,7 @@ pub(crate) const fn mont_reduce(a: i64) -> i32 {
     let res = upper_halves(a, t);
     debug_assert!(res < (Q as i64), "mont_reduce output 1");
     debug_assert!(-(Q as i64) < res, "mont_reduce output 2");
+    // 4: return r
     res as i32
 }
 
@@ -270,6 +288,9 @@ const fn upper_halves(a: i64, t: i32) -> i64 {
 
 // ----- The following function only runs at compile time (thus, not CT etc) -----
 
+// The zetas array of FIPS 204 Appendix B (page 51) in Montgomery form, as section 7.5 suggests:
+// entry k is ζ^{BitRev8(k)}·2^32 mod q; the loop puts ζ^i at index BitRev8(i), which is the same.
+// Entry 0, which Appendix B prints as 0 and Algorithms 41 and 42 never read, is 2^32 mod q here.
 #[allow(clippy::cast_possible_truncation, clippy::integer_division_remainder_used)]
 const fn gen_zeta_table_mont() -> [i32; 256] {
     let mut result = [0i32; 256];

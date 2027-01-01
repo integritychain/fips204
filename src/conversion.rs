@@ -5,20 +5,22 @@ use crate::types::{R, R0};
 use crate::Q;
 
 
-// Algorithm 9: `IntegerToBits(x,a)` on page 28 is not needed because the pack and unpack
+// Algorithm 9: `IntegerToBits(x,α)` on page 28 is not needed because the pack and unpack
 // algorithms have been reimplemented at a higher level.
 
-// Algorithm 10: `BitsToInteger(y,a)` on page 28 is not needed because the pack and unpack
-// algorithms have been reimplemented at a higher level.
+// Algorithm 10: `BitsToInteger(y,α)` on page 28 is not needed because the pack and unpack
+// algorithms have been reimplemented at a higher level. Algorithm 43 (`BitRev8`) also uses
+// Algorithms 9 and 10; the crate calls `u8::reverse_bits()` there (`helpers.rs`).
 
-// Algorithm 11: `IntegerToBytes(x,a)` on page 28 is not needed because the standard
-// `.to_le_bytes()` function is just called instead.
+// Algorithm 11: `IntegerToBytes(x,α)` on page 28 is not needed because the standard
+// `.to_le_bytes()` function, a cast to `u8` or a literal byte is used instead.
 
 // Algorithm 12: `BitsToBytes(y)` on page 29 is not needed because the pack and unpack
 // algorithms have been reimplemented at a higher level.
 
 // Algorithm 13: `BytesToBits(z)` on page 29 is not needed because the pack and unpack
-// algorithms have been reimplemented at a higher level.
+// algorithms have been reimplemented at a higher level; H is given the bytes themselves
+// (section 3.7), and `sample_in_ball()` reads its sign bits from the 8 bytes it squeezes.
 
 
 /// # Algorithm 14: `CoeffFromThreeBytes(b0,b1,b2)` on page 29.
@@ -40,7 +42,7 @@ use crate::Q;
 pub(crate) fn coeff_from_three_bytes<const CTEST: bool>(b: [u8; 3]) -> Result<i32, &'static str> {
     // 1: b2′ ← b2
     // 2: if b2′ > 127 then
-    // 3:   b2′ ← b2′ − 128     ▷ Set the top bit of b2′ to zero
+    // 3:   b2′ ← b2′ − 128     ▷ set the top bit of b2′ to zero
     // 4: end if
     let b2p = i32::from(b[2] & 0x7F);
     let b2p = if CTEST { b2p & 0x3F } else { b2p }; // Used only for `dudect` measurements
@@ -89,6 +91,7 @@ pub(crate) fn coeff_from_half_byte<const CTEST: bool>(
     // 1: if η = 2 and b < 15 then return 2 − (b mod 5)    ▷ rejection sampling from {−2, … , 2}
     if (eta == 2) && (b < 15) {
         // note b<15, not b<16
+        // b mod 5 is b − 5·⌊b/5⌋, and ⌊b/5⌋ is (b·M5) >> 24 for b < 16 (M5 = ⌊2^24/5⌋ + 1)
         let quot = (b * M5) >> 24;
         let rem = b - quot * 5;
         Ok(2 - rem)
@@ -115,7 +118,7 @@ pub(crate) fn coeff_from_half_byte<const CTEST: bool>(
 /// # Algorithm 16: `SimpleBitPack(w,b)` on page 30.
 /// Encodes a polynomial `w` into a byte string. This function is not exposed to unvalidated input.
 ///
-/// **Input**:  `b ∈ N` and `w ∈ R` such that the coefficients of `w` are all in `[0, b]`.
+/// **Input**:  `b ∈ ℕ` and `w ∈ R` such that the coefficients of `w` are all in `[0, b]`.
 ///             Security parameter `b` must be positive and have a bit length of less than 20.<br>
 /// **Output**: A byte string of length `32·bitlen(b)`.
 pub(crate) fn simple_bit_pack(w: &R, b: i32, bytes_out: &mut [u8]) {
@@ -129,7 +132,7 @@ pub(crate) fn simple_bit_pack(w: &R, b: i32, bytes_out: &mut [u8]) {
     // 4: end for
     // 5: return BitsToBytes(𝑧)
 
-    // Delegated to `bit_pack()` with lower range set to zero (identical functionality)
+    // Delegated to `bit_pack()`, which with `a` = 0 packs w_i itself, as step 3 does (not b − w_i)
     bit_pack(w, 0, b, bytes_out);
 }
 
@@ -137,7 +140,7 @@ pub(crate) fn simple_bit_pack(w: &R, b: i32, bytes_out: &mut [u8]) {
 /// # Algorithm 17: `BitPack(w,a,b)` on page 30.
 /// Encodes a polynomial `w` into a byte string.  This function is not exposed to unvalidated input.
 ///
-/// **Input**:  `a, b ∈ N` and `w ∈ R` such that the coefficients of `w` are all in `[−a, b]`.
+/// **Input**:  `a, b ∈ ℕ` and `w ∈ R` such that the coefficients of `w` are all in `[−a, b]`.
 ///             Security parameter `a` must be non-negative and have a bit length of less than 20.
 ///             Security parameter `b` must be positive and have a bit length of at most 20.<br>
 /// **Output**: A byte string of length `32·bitlen(a + b)`.
@@ -172,7 +175,7 @@ pub(crate) fn bit_pack(w: &R, a: i32, b: i32, bytes_out: &mut [u8]) {
         // if we have a negative `a` bound, subtract from b and shift into empty/upper part of temp
         if a > 0 {
             temp |= (b.wrapping_sub(coeff) as u32) << bit_index;
-        // Otherwise, we just shift and drop into empty/upper part of temp
+        // Otherwise (Algorithm 16, step 3), we just shift and drop into empty/upper part of temp
         } else {
             temp |= (coeff as u32) << bit_index;
         }
@@ -197,7 +200,7 @@ pub(crate) fn bit_pack(w: &R, a: i32, b: i32, bytes_out: &mut [u8]) {
 /// Used in Algorithm 23 `pkDecode()` function which does take untrusted input via
 /// deserialization.
 ///
-/// **Input**:  `b ∈ N` and a byte string `v` of length 32·bitlen(b).
+/// **Input**:  `b ∈ ℕ` and a byte string `v` of length 32·bitlen(b).
 ///             Security parameter `b` must be positive and have a bit length of less than 20.<br>
 /// **Output**: A polynomial `w ∈ R`, with coefficients in `[0, 2^c−1]`, where `c = bitlen(b)`.
 ///             When `b + 1` is a power of 2, the coefficients are in `[0, b]`.
@@ -212,7 +215,7 @@ pub(crate) fn simple_bit_unpack(v: &[u8], b: i32, w_out: &mut R) {
     // 5: end for
     // 6: return 𝑤
 
-    // Delegated to `bit_unpack()` with lower range set to zero (identical functionality)
+    // Delegated to `bit_unpack()`, which with `a` = 0 does not subtract from b, as in step 4
     bit_unpack(v, 0, b, w_out);
 }
 
@@ -220,7 +223,7 @@ pub(crate) fn simple_bit_unpack(v: &[u8], b: i32, w_out: &mut R) {
 /// # Algorithm 19: `BitUnpack(v,a,b)` on page 31.
 /// Reverses the procedure `BitPack()`.
 ///
-/// **Input**:  `a, b ∈ N` and a byte string `v` of length `32·bitlen(a + b)`.
+/// **Input**:  `a, b ∈ ℕ` and a byte string `v` of length `32·bitlen(a + b)`.
 ///             Security parameter `a` must be non-negative and have a bit length of less than 20.
 ///             Security parameter `b` must be positive and have a bit length of at most 20.<br>
 /// **Output**: A polynomial `w ∈ R`, with coefficients in `[b − 2^c + 1, b]`, where `c = bitlen(a + b)`. <br>
@@ -251,6 +254,7 @@ pub(crate) fn bit_unpack(v: &[u8], a: i32, b: i32, w_out: &mut R) {
         bit_index += 8;
         while bit_index >= bitlen {
             let tmask = temp & ((1 << bitlen) - 1);
+            // step 4; `a` = 0 is step 4 of Algorithm 18, with no subtraction from b
             // choice fixed by security parameter, so CT
             w_out.0[r_index] = if a == 0 { tmask } else { b - tmask };
             bit_index -= bitlen;
@@ -275,7 +279,8 @@ pub(crate) fn bit_unpack(v: &[u8], a: i32, b: i32, w_out: &mut R) {
 /// function exposed when the `dudect` feature is enabled, the CTEST value would be
 /// set to `true` to effectively bypass some of the loop decisions.
 ///
-/// **Input**:  A polynomial vector `h ∈ R^k_2` such that at most `ω` of the coefficients in `h` are equal to `1`.
+/// **Input**:  A polynomial vector `h ∈ R^k_2` such that the polynomials `h[0]`, ..., `h[k − 1]`
+///             have collectively at most `ω` nonzero coefficients.
 ///             Security parameters `ω` (omega) and k must sum to be less than 256. <br>
 /// **Output**: A byte string `y` of length `ω + k`.
 pub(crate) fn hint_bit_pack<const CTEST: bool, const K: usize>(
@@ -290,7 +295,7 @@ pub(crate) fn hint_bit_pack<const CTEST: bool, const K: usize>(
         "Alg 20: too many 1's in h"
     );
 
-    // 1: y ∈ B^{ω+k} ← 0^{ω+k}
+    // 1: y ∈ 𝔹^{ω+k} ← 0^{ω+k}
     y_bytes.fill(0);
 
     // 2: Index ← 0    ▷ Index for writing the first 𝜔 bytes of 𝑦
@@ -302,7 +307,7 @@ pub(crate) fn hint_bit_pack<const CTEST: bool, const K: usize>(
         // 4: for j from 0 to 255 do
         for (j, &coeff) in h[i].0.iter().enumerate() {
             //
-            // 5: if h[i]_j != 0 then
+            // 5: if h[i]_j ≠ 0 then
             // CT patch path
             if CTEST && (index > (y_bytes.len() - 1)) {
                 continue;
@@ -310,7 +315,7 @@ pub(crate) fn hint_bit_pack<const CTEST: bool, const K: usize>(
             // CT patch path
             if CTEST || (coeff != 0) {
                 //
-                // 6: y[Index] ← j      ▷ Store the locations of the nonzero coefficients in h[i]
+                // 6: y[Index] ← j      ▷ store the locations of the nonzero coefficients in h[i]
                 y_bytes[index] = j.to_le_bytes()[0]; // ...bytes()[0] for clippy benefit
 
                 // 7: Index ← Index + 1
@@ -328,7 +333,7 @@ pub(crate) fn hint_bit_pack<const CTEST: bool, const K: usize>(
         // 11: end for
     }
 
-    // 12: return y
+    // 12: return y (written in place)
 }
 
 
@@ -402,7 +407,7 @@ pub(crate) fn hint_bit_unpack<const K: usize>(
     // 16: for 𝑖 from Index to 𝜔 − 1 do    ▷ read any leftover bytes in the first 𝜔 bytes of 𝑦
     for i in index..omega.to_le_bytes()[0] {
         //
-        // 17: if y[i] != 0 then return ⊥
+        // 17: if y[i] ≠ 0 then return ⊥    ▷ malformed input
         if y_bytes[i as usize] != 0 {
             // Form required by formal verification: a flag, not `return`
             rest_zero = false; // ⊥ is returned after the loop

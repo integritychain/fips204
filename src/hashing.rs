@@ -1,4 +1,6 @@
 // This file implements functionality from FIPS 204 section 7.3 Pseudorandom Sampling
+// and the functions H and G of section 3.7 Use of Symmetric Cryptography
+// The loops of Algorithms 29 to 31 have no limit, as Appendix C (page 52) recommends.
 
 use crate::conversion::{bit_unpack, coeff_from_half_byte, coeff_from_three_bytes};
 use crate::helpers::{bit_length, is_in_range, mat_vec_mul_into};
@@ -23,9 +25,10 @@ fn absorb(hasher: &mut impl Update, v: &[impl AsRef<[u8]>]) {
 }
 
 
-/// # Function `H(str,ℓ)` of section 3.7 item 1 at bottom of page 14.
+/// # Function `H(str,ℓ)` of section 3.7 item 1 on page 14.
 /// Takes a reference to a list of byte-slice references and runs them through Shake256.
 /// Returns a xof reader for extracting extendable output.
+/// Also `H.Init` and `H.Absorb` (items 3 and 5); the reader's `read()` is `H.Squeeze` (item 7).
 pub(crate) fn h256_xof(v: &[&[u8]]) -> impl XofReader {
     let mut hasher = Shake256::default();
     absorb(&mut hasher, v);
@@ -66,9 +69,10 @@ pub(crate) fn shake256_wiped(inputs: [&[u8]; 3], out: &mut [u8]) {
 }
 
 
-/// # Function `G(str,ℓ)` of section 3.7 item 2 on bottom of page 14.
+/// # Function `G(str,ℓ)` of section 3.7 item 2 on page 14.
 /// Takes a reference to a list of byte-slice references and runs them through Shake128.
 /// Returns a xof reader for extracting extendable output.
+/// Also `G.Init` and `G.Absorb` (items 4 and 6); the reader's `read()` is `G.Squeeze` (item 8).
 pub(crate) fn g128_xof(v: &[&[u8]]) -> impl XofReader {
     let mut hasher = Shake128::default();
     absorb(&mut hasher, v);
@@ -78,7 +82,7 @@ pub(crate) fn g128_xof(v: &[&[u8]]) -> impl XofReader {
 
 /// # Algorithm 29: `SampleInBall(ρ)` on page 36.
 /// Samples a polynomial `c ∈ R` with coefficients from `{−1, 0, 1}` and Hamming
-/// weight `τ<=64`.
+/// weight `τ ≤ 64`.
 ///
 /// This function is used during signing, but only operates on the commitment hash `c_tilde`,
 /// so need not be constant-time in normal operation: it is published, or, for a rejected attempt,
@@ -86,7 +90,7 @@ pub(crate) fn g128_xof(v: &[&[u8]]) -> impl XofReader {
 /// `dudect_keygen_sign_with_rng()` function exposed when the `dudect` feature is enabled, the
 /// CTEST value would be set to `true` to effectively bypass some of the loop decisions.
 ///
-/// **Input**: A seed `ρ ∈ B^{λ/4}` <br>
+/// **Input**: A seed `ρ ∈ 𝔹^{λ/4}` <br>
 /// **Output**: A polynomial `c` in `R`.
 pub(crate) fn sample_in_ball<const CTEST: bool>(tau: i32, rho: &[u8]) -> R {
     let tau = usize::try_from(tau).expect("Alg 29: try_from fail");
@@ -99,7 +103,7 @@ pub(crate) fn sample_in_ball<const CTEST: bool>(tau: i32, rho: &[u8]) -> R {
     let mut h_ctx = h256_xof(&[rho]); // init and absorb
 
     // 4: (ctx, 𝑠) ← H.Squeeze(ctx, 8)
-    // 5: ℎ ← BytesToBits(𝑠)
+    // 5: h ← BytesToBits(s)    ▷ h is a bit string of length 64
     let mut h = [0u8; 8];
     h_ctx.read(&mut h); // Save the first 8 bytes for step 12
 
@@ -121,10 +125,11 @@ pub(crate) fn sample_in_ball<const CTEST: bool>(tau: i32, rho: &[u8]) -> R {
             // 10: end while
         }
 
-        // 11: ci ← cj
+        // 11: c_i ← c_j
         c.0[i] = c.0[usize::from(j[0])];
 
         // 12: c_j ← (−1)^{h[i+τ−256]}
+        // `h` holds the bytes of step 4; bit n of step 5's bit string is bit n mod 8 of `h[n / 8]`
         let index = i + tau - 256;
         let bite = h[index >> 3];
         let shifted = bite >> (index & 0x07);
@@ -149,13 +154,13 @@ pub(crate) fn sample_in_ball<const CTEST: bool>(tau: i32, rho: &[u8]) -> R {
 
 
 /// # Algorithm 30: `RejNTTPoly(ρ)` on page 37.
-/// Samples a polynomial ∈ `Tq`.
+/// Samples a polynomial ∈ `T_q`.
 ///
 /// The `CTEST` generic is only passed through to the `coeff_from_three_bytes()` leaf function
 /// such that this logic becomes constant-time.
 ///
-/// **Input**: A seed `ρ ∈ B^{34}`.<br>
-/// **Output**: An element `a_hat ∈ T_q`, written in place.
+/// **Input**: A seed `ρ ∈ 𝔹^{34}`.<br>
+/// **Output**: An element `â ∈ T_q` (`a_hat`), written in place.
 // Form required by formal verification: `[&[u8]; 3]`, not `&[&[u8]]`
 pub(crate) fn rej_ntt_poly<const CTEST: bool>(rhos: [&[u8]; 3], a_hat: &mut T) {
     debug_assert_eq!(rhos.iter().map(|&i| i.len()).sum::<usize>(), 34, "Alg 30: bad rho size");
@@ -164,19 +169,19 @@ pub(crate) fn rej_ntt_poly<const CTEST: bool>(rhos: [&[u8]; 3], a_hat: &mut T) {
     let mut j = 0;
 
     // 2: ctx ← G.Init()
-    // 3: ctx ← G.Absorb(ctx, 𝜌)
+    // 3: ctx ← G.Absorb(ctx, ρ)    ▷ `rhos` holds the seed in three parts, absorbed in order
     let mut xof = g128_xof(&rhos);
 
     // 4: while j < 256 do
     while j < 256 {
         //
         // 5: (ctx, 𝑠) ← G.Squeeze(ctx, 3)
-        // 6: a_hat[j] ← CoeffFromThreeBytes(𝑠[0], 𝑠[1], 𝑠[2])
+        // 6: â[j] ← CoeffFromThreeBytes(s[0], s[1], s[2])
         let mut h5 = [0u8; 3];
         xof.read(&mut h5);
         let a_hat_j = coeff_from_three_bytes::<CTEST>(h5); // gets a result
 
-        // 7: if a_hat[j] != ⊥ then
+        // 7: if â[j] ≠ ⊥ then
         if let Ok(res) = a_hat_j {
             a_hat.0[j] = res; // Good result, save it and carry on
 
@@ -189,7 +194,7 @@ pub(crate) fn rej_ntt_poly<const CTEST: bool>(rhos: [&[u8]; 3], a_hat: &mut T) {
         // 10: end while
     }
 
-    // 11: return a_hat (written in place)
+    // 11: return â (written in place)
 }
 
 
@@ -200,7 +205,7 @@ pub(crate) fn rej_ntt_poly<const CTEST: bool>(rhos: [&[u8]; 3], a_hat: &mut T) {
 /// The `CTEST` generic is only passed through to the `coeff_from_half_byte()` leaf function such
 /// that this logic becomes constant-time.
 ///
-/// **Input**: A seed `ρ ∈B^{66}`. <br>
+/// **Input**: A seed `ρ ∈ 𝔹^{66}`. <br>
 /// **Output**: A polynomial `a ∈ R`, written in place.
 ///
 /// `ρ` holds the secret ρ′, so this squeezes as `shake256_wiped()` does, wiping the block buffer
@@ -213,7 +218,7 @@ pub(crate) fn rej_bounded_poly<const CTEST: bool>(eta: i32, rhos: [&[u8]; 3], a:
     let mut j = 0;
 
     // 2: ctx ← H.Init()
-    // 3: ctx ← H.Absorb(ctx, 𝜌)
+    // 3: ctx ← H.Absorb(ctx, ρ)    ▷ `rhos` holds the seed in three parts, absorbed in order
     let mut core = Shake256Core::default();
     let mut buffer = Buffer::<Shake256Core>::default();
     for r in rhos {
@@ -227,7 +232,7 @@ pub(crate) fn rej_bounded_poly<const CTEST: bool>(eta: i32, rhos: [&[u8]; 3], a:
     // 4: while j < 256 do
     while j < 256 {
         //
-        // 5: 𝑧 ← H.Squeeze(ctx, 1)
+        // 5: z ← H.Squeeze(ctx, 1)    ▷ the next byte of `block`, squeezed 136 bytes at a time
         if pos == block.len() {
             block.as_mut_slice().zeroize();
             block = reader.read_block();
@@ -242,7 +247,7 @@ pub(crate) fn rej_bounded_poly<const CTEST: bool>(eta: i32, rhos: [&[u8]; 3], a:
         // 7: z1 ← CoeffFromHalfByte(⌊z/16⌋)
         let z1 = coeff_from_half_byte::<CTEST>(eta, z >> 4);
 
-        // 8: if z0 != ⊥ then
+        // 8: if z0 ≠ ⊥ then
         if let Ok(z0) = z0 {
             //
             // 9: a_j ← z0
@@ -254,11 +259,11 @@ pub(crate) fn rej_bounded_poly<const CTEST: bool>(eta: i32, rhos: [&[u8]; 3], a:
             // 11: end if
         }
 
-        // 12: if z1 != ⊥ and j < 256 then
+        // 12: if z1 ≠ ⊥ and j < 256 then
         if let Ok(z1) = z1 {
             if j < 256 {
                 //
-                // 13: aj ← z1
+                // 13: a_j ← z1
                 a.0[j] = z1;
 
                 // 14: j ← j + 1
@@ -277,23 +282,24 @@ pub(crate) fn rej_bounded_poly<const CTEST: bool>(eta: i32, rhos: [&[u8]; 3], a:
 
 
 /// # Algorithm 32 ExpandA(ρ) on page 38.
-/// Samples a k × ℓ matrix `cap_a_hat` of elements of `T_q`.
+/// Samples a k × ℓ matrix `Â` (`cap_a_hat`) of elements of `T_q`.
 ///
 /// The `CTEST` generic is only passed through to the `rej_ntt_poly()` leaf function
 /// such that this logic becomes constant-time.
 ///
-/// **Input**: `ρ ∈ B^{32}`. <br>
-/// **Output**: Matrix `cap_a_hat ∈ 𝑇_𝑞^{𝑘×ℓ}`, written in place to save stack
+/// **Input**: `ρ ∈ 𝔹^{32}`. <br>
+/// **Output**: Matrix `Â ∈ (T_q)^{k×ℓ}`, written in place to save stack
 #[allow(clippy::cast_possible_truncation)] // s and r as u8
 pub(crate) fn expand_a<const CTEST: bool, const K: usize, const L: usize>(
     rho: &[u8; 32], cap_a_hat: &mut [[T; L]; K],
 ) {
     // 1: for r from 0 to k − 1 do
     // 2:   for s from 0 to ℓ − 1 do
-    // 3:     rho′ ← rho || IntegerToBytes(s, 1) || IntegerToBytes(r, 1)
-    // 4:     Â[r,s] ← RejNTTPoly(rho′)    ▷ seed rho′ depends on s and r
+    // 3:     ρ′ ← ρ || IntegerToBytes(s, 1) || IntegerToBytes(r, 1)
+    // 4:     Â[r,s] ← RejNTTPoly(ρ′)    ▷ seed ρ′ depends on s and r
     // 5:   end for
     // 6: end for
+    // 7: return Â (written in place)
 
     for (r, row) in cap_a_hat.iter_mut().enumerate() {
         for (s, a_hat) in row.iter_mut().enumerate() {
@@ -311,6 +317,8 @@ pub(crate) fn expand_a_mul<const CTEST: bool, const L: usize>(
 ) {
     let mut a_hat = [[T0]];
     for (s, u) in u_hat.iter().enumerate() {
+        //
+        // Â[r,s] ← RejNTTPoly(ρ′), as in steps 3 and 4 of Algorithm 32
         rej_ntt_poly::<CTEST>([&rho[..], &[s as u8], &[r as u8]], &mut a_hat[0][0]);
         mat_vec_mul_into(&a_hat, core::array::from_ref(u), w_hat);
     }
@@ -324,7 +332,7 @@ pub(crate) fn expand_a_mul<const CTEST: bool, const L: usize>(
 /// The `CTEST` generic is only passed through to the `rej_bounded_poly()` leaf function
 /// such that this logic becomes constant-time.
 ///
-/// **Input**: `ρ ∈ B^{64}` <br>
+/// **Input**: `ρ ∈ 𝔹^{64}` <br>
 /// **Output**: Vectors `s1`, `s2` of polynomials in `R`.
 #[allow(clippy::cast_possible_truncation, clippy::needless_range_loop)] // r as u8; clarity
 pub(crate) fn expand_s<const CTEST: bool, const K: usize, const L: usize>(
@@ -334,6 +342,7 @@ pub(crate) fn expand_s<const CTEST: bool, const K: usize, const L: usize>(
     // 1: for r from 0 to ℓ − 1 do
     // 2: s1[r] ← RejBoundedPoly(ρ || IntegerToBytes(r, 2))
     // 3: end for
+    // In both loops IntegerToBytes(n, 2) is the byte n and a zero byte, as n < k + ℓ ≤ 15
     // Form required by formal verification: an index, not `iter_mut()`
     for r in 0..L {
         rej_bounded_poly::<CTEST>(eta, [rho, &[r as u8], &[0]], &mut s1[r]);
@@ -346,17 +355,17 @@ pub(crate) fn expand_s<const CTEST: bool, const K: usize, const L: usize>(
         rej_bounded_poly::<CTEST>(eta, [rho, &[(r + L) as u8], &[0]], &mut s2[r]);
     }
 
-    // 7: return (s_1 , s_2)
+    // 7: return (s_1 , s_2) (written in place)
     debug_assert!(s1.iter().all(|r| is_in_range(r, eta, eta)), "Alg 33: s1 out of range");
     debug_assert!(s2.iter().all(|r| is_in_range(r, eta, eta)), "Alg 33: s2 out of range");
 }
 
 
-/// # Algorithm 34: `ExpandMask(ρ,µ)` from page 38.
+/// # Algorithm 34: `ExpandMask(ρ,μ)` on page 38.
 /// Samples a vector `y ∈ R^ℓ` such that each polynomial `y[r]` has coefficients
 /// between `−γ_1 + 1` and `γ_1`. This function is not exposed to untrusted input.
 ///
-/// **Input**: A seed `ρ ∈ B^{64}` and a non-negative integer `µ`. <br>
+/// **Input**: A seed `ρ ∈ 𝔹^{64}` and a non-negative integer `μ`. <br>
 /// **Output**: Vector `y ∈ R^ℓ`.
 pub(crate) fn expand_mask<const L: usize>(gamma1: i32, rho: &[u8; 64], mu: u16, y: &mut [R; L]) {
     let mut v = Zeroizing::new([0u8; 32 * 20]); // leaving a few bytes on the table
@@ -368,13 +377,14 @@ pub(crate) fn expand_mask<const L: usize>(gamma1: i32, rho: &[u8; 64], mu: u16, 
     // 2: for r from 0 to ℓ − 1 do
     for r in 0..u16::try_from(L).expect("Alg 34: try_from1 fail") {
         //
-        // 3: rho′ ← rho || IntegerToBytes(mu + r, 2)
+        // 3: ρ′ ← ρ || IntegerToBytes(μ + r, 2)
         let n = mu + r; // This will perform overflow check in debug, which removes need for above assert
 
-        // 4: v ← H(rho′, 32*c)    ▷ rho′ and v are secret (FIPS 204 §3.6.3)
+        // 4: v ← H(ρ′, 32c)    ▷ seed depends on μ + r
+        // ρ′ and v are secret (FIPS 204 §3.6.3)
         shake256_wiped([rho, &n.to_le_bytes(), &[]], &mut v[..]);
 
-        // 5: y[r] ← BitUnpack(v, γ_1 − 1, γ_1)
+        // 5: y[r] ← BitUnpack(v, γ_1 − 1, γ_1)    ▷ v is the first 32c bytes of the 640 squeezed
         bit_unpack(&v[0..32 * c], gamma1 - 1, gamma1, &mut y[r as usize]);
 
         // 6: end for

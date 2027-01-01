@@ -92,6 +92,10 @@ pub trait KeyGen: sealed::Sealed {
     /// Generates a public and private key pair specific to this security parameter set
     /// based on a provided seed.
     ///
+    /// This is FIPS 204 Algorithm 6, `ML-DSA.KeyGen_internal(ξ)`, with `xi` as the seed ξ. The
+    /// standard has ξ drawn by an approved random bit generator (Algorithm 1) and protected like a
+    /// private key (section 3.6.3).
+    ///
     /// # Examples
     /// ```rust
     /// # use std::error::Error;
@@ -127,6 +131,10 @@ pub trait KeyGen: sealed::Sealed {
 ///
 /// `ctx` is the FIPS 204 context string, at most 255 bytes. Pass `&[]` unless your protocol defines
 /// one. It is signed with the message, so verification needs the same `ctx`.
+///
+/// Signing with a random number generator that gives fresh random bytes, the caller's or that of
+/// the OS, is the hedged variant that FIPS 204 has by default (sections 3.4 and 3.6.1). The
+/// `_with_seed` functions take the 32 bytes `rnd` of Algorithms 2 and 4 from the caller instead.
 ///
 /// This trait is sealed: it cannot be implemented outside this crate.
 pub trait Signer: sealed::Sealed {
@@ -206,8 +214,10 @@ pub trait Signer: sealed::Sealed {
 
     /// Attempt to sign the given message, returning a digital signature on success, or an error if
     /// something went wrong. This function utilizes the **provided seed to support (less common)
-    /// deterministic signatures**. A fixed seed, such as all zeros, makes signing deterministic, which
-    /// FIPS 204 (section 3.4) advises against where side-channel or fault attacks are a concern.
+    /// deterministic signatures**. The seed is `rnd` of FIPS 204 Algorithm 2 (line 5); all zeros
+    /// gives its deterministic variant. Any fixed seed makes signing deterministic. FIPS 204
+    /// (section 3.4) says that its deterministic variant should not be used where side-channel
+    /// attacks (particularly fault attacks) are a concern and cannot otherwise be mitigated.
     ///
     /// # Errors
     /// Returns an error when the `ctx` is longer than 255 bytes, or when signing exceeds its
@@ -372,8 +382,8 @@ pub trait Signer: sealed::Sealed {
 
 
     /// Attempt to sign a precomputed digest, returning a HashML-DSA signature on success, or an
-    /// error if something went wrong. `hash` is `PH(M)` and `hash_oid` is the DER encoding of that
-    /// pre-hash, including the tag and length; see [`crate::pre_hash`] for the encodings and for
+    /// error if something went wrong. `hash` is `PH(M)` and `hash_oid` is the DER-encoded OID of
+    /// that pre-hash, with the tag and length; see [`crate::pre_hash`] for the encodings and for
     /// the rules on both. This function does not hash `hash` again. It utilizes the **provided**
     /// random number generator.
     ///
@@ -584,7 +594,7 @@ pub trait Verifier: sealed::Sealed {
 
 
     /// Verifies a HashML-DSA signature over a precomputed digest. `hash` is `PH(M)` and `hash_oid`
-    /// is the DER encoding of that pre-hash, including the tag and length; see [`crate::pre_hash`].
+    /// is the DER-encoded OID of that pre-hash, with the tag and length; see [`crate::pre_hash`].
     /// The caller must supply the same digest and OID that were signed. As this function operates
     /// on purely public data, it does not provide constant-time assurances. Returns `false` when
     /// `ctx` is longer than 255 bytes, `hash` or `hash_oid` breaks a rule of [`crate::pre_hash`],

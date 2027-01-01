@@ -1,4 +1,4 @@
-// This file implements functionality from FIPS 204 section 7.5 `NTT` and `invNTT`
+// This file implements functionality from FIPS 204 section 7.5 `NTT` and `NTT−1`
 
 use crate::helpers::{full_reduce32, mont_reduce, partial_reduce32, ZETA_TABLE_MONT};
 use crate::types::{R, R0, T, T0};
@@ -10,7 +10,7 @@ use crate::Q;
 /// been refactored into this function, so it processes an array of elements.
 ///
 /// **Input**: polynomial `w(X) = ∑_{j=0}^{255} w_j X^j ∈ R_q` <br>
-/// **Output**: `w_hat = (w_hat[0], ... , w_hat[255]) ∈ T_q`
+/// **Output**: `ŵ = (ŵ[0], ... , ŵ[255]) ∈ T_q` (`w_hat`)
 ///
 /// The output is not reduced. Each of the 8 layers adds or subtracts one `mont_reduce()` result,
 /// so by the bound given there an input of magnitude at most `q − 1` (the largest any caller
@@ -29,7 +29,7 @@ pub(crate) fn ntt<const KL: usize>(w: &[R; KL]) -> [T; KL] {
 #[inline(never)]
 pub(crate) fn ntt_into<const KL: usize>(w: &[R; KL], w_hat: &mut [T; KL]) {
     // 1: for j from 0 to 255 do
-    // 2: w_hat[j] ← w_j
+    // 2: ŵ[j] ← w_j
     // 3: end for
     // Form required by formal verification: an index, not `zip()`
     for (k, out) in w_hat.iter_mut().enumerate() {
@@ -57,19 +57,21 @@ pub(crate) fn ntt_into<const KL: usize>(w: &[R; KL], w_hat: &mut [T; KL]) {
                 // 9: m ← m + 1
                 m += 1;
 
-                // 10: zeta ← ζ^{BitRev8(m)} mod q
+                // 10: z ← zetas[m]    ▷ z ← ζ^{BitRev8(m)} mod q
+                // `zeta` is z in Montgomery form, z·2^32 mod q (section 7.5, Appendix A); step 12's
+                // `mont_reduce()` takes the 2^32 out, so t is congruent modulo q, inside (−q, q)
                 let zeta = i64::from(ZETA_TABLE_MONT[m]);
 
                 // 11: for j from start to start + len − 1 do
                 for j in start..(start + len) {
                     //
-                    // 12: t ← zeta · w_hat[j + len]
+                    // 12: t ← (z · ŵ[j + len]) mod q
                     let t = mont_reduce(zeta * i64::from(w_poly.0[j + len]));
 
-                    // 13: w_hat[j + len] ← w_hat[j] − t
+                    // 13: ŵ[j + len] ← (ŵ[j] − t) mod q    ▷ not reduced; see `ntt()`
                     w_poly.0[j + len] = w_poly.0[j] - t;
 
-                    // 14: w_hat[j] ← w_hat[j] + t
+                    // 14: ŵ[j] ← (ŵ[j] + t) mod q    ▷ not reduced
                     w_poly.0[j] += t;
 
                     // 15: end for
@@ -94,14 +96,14 @@ pub(crate) fn ntt_into<const KL: usize>(w: &[R; KL], w_hat: &mut [T; KL]) {
 }
 
 
-/// # Algorithm 42 NTT−1 (`w_hat`) on page 44.
+/// # Algorithm 42 NTT−1 (`ŵ`) on page 44.
 /// Computes the inverse of the Number-Theoretic Transform, times 2^32. An inner loop over
 /// `w/w_hat` has been refactored into this function, so it processes an array of elements.
 ///
 /// The factor 2^32 cancels the 2^−32 that `mont_reduce()` puts into each product in `T_q`. For a
 /// transform that has not been multiplied there is `undo_ntt()`.
 ///
-/// **Input**: `w_hat` = `(w_hat[0], . . . , w_hat[255]) ∈ T_q` <br>
+/// **Input**: `ŵ` = `(ŵ[0], . . . , ŵ[255]) ∈ T_q` (`w_hat`) <br>
 /// **Output**: polynomial `2^32·w(X) = 2^32·∑_{j=0}^{255} w_j X^j ∈ R_q`, coefficients in `[0, q)`
 ///
 /// The input need not be reduced: callers pass sums of up to `L + 1` Montgomery products, about
@@ -127,7 +129,7 @@ pub(crate) fn inv_ntt_into<const KL: usize>(w_hat: &[T; KL], w_out: &mut [R; KL]
     const _: () = assert!(256 * (Q as i64 - 1) <= i32::MAX as i64);
     //
     // 1: for j from 0 to 255 do
-    // 2: w_j ← w_hat[j]    ▷ reduced into (−q, q), which leaves it congruent modulo q
+    // 2: w_j ← ŵ[j]    ▷ reduced into (−q, q), which leaves it congruent modulo q
     // 3: end for
     // Form required by formal verification: an index, not `zip()`
     for (k, out) in w_out.iter_mut().enumerate() {
@@ -136,7 +138,7 @@ pub(crate) fn inv_ntt_into<const KL: usize>(w_hat: &[T; KL], w_out: &mut [R; KL]
         }
     }
 
-    // for each element of w_hat
+    // for each element of w_out
     for w_poly in w_out {
         //
         // 4: m ← 256
@@ -157,7 +159,8 @@ pub(crate) fn inv_ntt_into<const KL: usize>(w_hat: &[T; KL], w_out: &mut [R; KL]
                 // 9: m ← m − 1
                 m -= 1;
 
-                // 10: zeta ← −ζ^{BitRev8(m)} mod q
+                // 10: z ← −zetas[m]    ▷ z ← −ζ^{BitRev8(m)} mod q
+                // `zeta` is z in Montgomery form, as in `ntt_into()`, left in (−q, 0)
                 let zeta = -ZETA_TABLE_MONT[m];
 
                 // 11: for j from start to start + len − 1 do
@@ -166,13 +169,13 @@ pub(crate) fn inv_ntt_into<const KL: usize>(w_hat: &[T; KL], w_out: &mut [R; KL]
                     // 12: t ← w_j
                     let t = w_poly.0[j];
 
-                    // 13: w_j ← t + w_{j+len}
+                    // 13: w_j ← (t + w_{j+len}) mod q    ▷ not reduced; see `inv_ntt()`
                     w_poly.0[j] = t + w_poly.0[j + len];
 
-                    // 14: w_{j+len} ← t − w_{j+len}
+                    // 14: w_{j+len} ← (t − w_{j+len}) mod q    ▷ not reduced
                     w_poly.0[j + len] = t - w_poly.0[j + len];
 
-                    // 15: w_{j+len} ← zeta · w_{j+len}
+                    // 15: w_{j+len} ← (z · w_{j+len}) mod q    ▷ congruent, inside (−q, q)
                     w_poly.0[j + len] = mont_reduce(i64::from(zeta) * i64::from(w_poly.0[j + len]));
 
                     // 16: end for
@@ -192,7 +195,7 @@ pub(crate) fn inv_ntt_into<const KL: usize>(w_hat: &[T; KL], w_out: &mut [R; KL]
 
         // 21: f ← 8347681          ▷ f = 256^{−1} mod q
         // 22: for j from 0 to 255 do
-        // 23: wj ← f · wj
+        // 23: w_j ← (f · w_j) mod q    ▷ with `F_MONT` for f; reduced into [0, q)
         for i in &mut w_poly.0 {
             *i = full_reduce32(mont_reduce(F_MONT * i64::from(*i)));
         }
@@ -204,8 +207,9 @@ pub(crate) fn inv_ntt_into<const KL: usize>(w_hat: &[T; KL], w_out: &mut [R; KL]
 }
 
 
-/// The polynomials that `ntt()` made `w_hat` from, with coefficients in `[0, q)`. No product has
-/// put a 2^−32 into `w_hat`, so the factor 2^32 of `inv_ntt()` is taken out by `mont_reduce()`.
+/// The polynomials that `ntt()` made `w_hat` from, with coefficients in `[0, q)`: Algorithm 42 as
+/// the standard has it. No product has put a 2^−32 into `w_hat`, so the factor 2^32 of
+/// `inv_ntt()` is taken out by `mont_reduce()`.
 pub(crate) fn undo_ntt<const KL: usize>(w_hat: &[T; KL], w_out: &mut [R; KL]) {
     inv_ntt_into(w_hat, w_out);
     for w_poly in w_out {
@@ -238,9 +242,11 @@ mod tests {
         result
     }
 
-    // Algorithm 42's result, times 2^32, from the definition of the transform rather than its butterflies.
-    // Algorithm 41 lists w at the 256 roots of X^256 + 1 in the order ζ_0, −ζ_0, …, ζ_127, −ζ_127,
-    // where ζ_i = ζ^BitRev8(128 + i), so w_j = 256^−1 · ∑_i w_hat[i] · root_i^−j.
+    // Algorithm 42's result, times 2^32, from the definition of the transform rather than its
+    // butterflies. Equation (7.1) has NTT(w) = (w(ζ_0), …, w(ζ_255)) with ζ_i = ζ^(2·BitRev8(i)+1)
+    // mod q, as NIST's list of potential corrections reads it (the standard prints a stray w(…)).
+    // These are the 256 roots of X^256 + 1: `root` below is ζ_i, which is ζ^BitRev8(128 + ⌊i/2⌋)
+    // for even i and its negative for odd i. So w_j = 256^−1 · ∑_i ŵ[i] · ζ_i^−j.
     // Each step is reduced modulo q in an i64, so nothing here can overflow.
     fn reference_inv_ntt(w_hat: &[i32; 256]) -> [i32; 256] {
         let q = i64::from(Q);

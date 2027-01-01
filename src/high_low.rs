@@ -15,9 +15,10 @@ use crate::{D, HALF_Q, Q};
 pub(crate) fn power2round(r: &R) -> (R, R) {
     debug_assert!(r.0.iter().all(|e| (0..Q).contains(e)), "power2round input");
 
-    // 1: r+ ← r mod q
-    // 2: r0 ← r+ mod±2^d
-    // 3: return ((r+ − r0)/2^d, r0)
+    // 1: r⁺ ← r mod q    ▷ nothing to do: the caller passes `r` in [0, q) (`debug_assert!` above)
+    // 2: r0 ← r⁺ mod±2^d
+    // 3: return ((r⁺ − r0)/2^d, r0)
+    // The high part first: (r + 2^(d−1) − 1) >> d is (r⁺ − r0)/2^d, and r0 is the rest of r
     let r_1 = R(core::array::from_fn(|n| (r.0[n] + (1 << (D - 1)) - 1) >> D));
     let r_0 = R(core::array::from_fn(|n| r.0[n] - (r_1.0[n] << D)));
     (r_1, r_0)
@@ -25,11 +26,11 @@ pub(crate) fn power2round(r: &R) -> (R, R) {
 
 
 /// # Algorithm 36: `Decompose(r)` on page 40.
-/// Decomposes `r` into `(r1, r0)` such that `r ≡ r1·(2·γ_2) + r0 mod q`.
+/// Decomposes `r` into `(r1, r0)` such that `r ≡ r1·(2·γ2) + r0 mod q`.
 ///
 /// If using the 'centered' `r0` yields `r1 = (q - 1)/(2*gamma2)` then the result should
 /// be adjusted by setting `r1` to `0`, and subtracting `1` from `r0`. This happens for every
-/// `rp` from `q - gamma2` to `q - 1`; only the first, shown here, gives `r0 = -gamma2`: <br>
+/// `rp = r mod q` in `[q - gamma2, q - 1]`; only the first, shown here, gives `r0 = -gamma2`: <br>
 /// `        gamma2        rp      r0'   r1'        r0     r1` <br>
 /// `         95232   8285185   -95231    44    -95232      0` <br>
 /// `        261888   8118529  -261887    16   -261888      0` <br>
@@ -40,12 +41,12 @@ pub(crate) fn power2round(r: &R) -> (R, R) {
 /// **Input**: `r ∈ Z_q` <br>
 /// **Output**: Integers `(r1, r0)`.
 pub(crate) fn decompose(gamma2: i32, r: Zq) -> (Zq, Zq) {
-    // 1: r+ ← r mod q
-    // 2: r0 ← r+ mod±(2γ_2)
-    // 3: if r+ − r0 = q − 1 then
+    // 1: r⁺ ← r mod q    ▷ `rp` below
+    // 2: r0 ← r⁺ mod±(2γ2)
+    // 3: if r⁺ − r0 = q − 1 then
     // 4: r1 ← 0
     // 5: r0 ← r0 − 1
-    // 6: else r_1 ← (r+ − r0)/(2γ2)
+    // 6: else r1 ← (r⁺ − r0)/(2γ2)
     // 7: end if
 
     // `r` is secret when signing, so the arithmetic wraps, as in `partial_reduce32()`: a release
@@ -65,15 +66,19 @@ pub(crate) fn decompose(gamma2: i32, r: Zq) -> (Zq, Zq) {
         // ml-dsa-65 and ml-dsa-87
         xr1 = rp.wrapping_add(127) >> 7;
         xr1 = xr1.wrapping_mul(1025).wrapping_add(1 << 21) >> 22;
+        // `xr1` is in [0, 16] and 16 becomes 0 (steps 3 and 4)
         xr1 &= 15;
     }
 
+    // r0 from r1: `rp − xr1·2·gamma2` is the r0 of step 2, unless steps 3 and 4 made `xr1` zero:
+    // only then is it above q/2 (it is `rp` itself), and subtracting q gives r0 − 1 (step 5).
     let xr0 = rp.wrapping_sub(xr1.wrapping_mul(2).wrapping_mul(gamma2));
     let xr0 = xr0.wrapping_sub(neg_mask(HALF_Q.wrapping_sub(xr0)) & Q);
 
     // Reconstruct/validate outputs
     debug_assert_eq!(r.rem_euclid(Q), (xr1 * 2 * gamma2 + xr0).rem_euclid(Q), "Alg 36: fails");
 
+    // 8: return (r1, r0)
     (xr1, xr0)
 }
 
@@ -82,7 +87,7 @@ pub(crate) fn decompose(gamma2: i32, r: Zq) -> (Zq, Zq) {
 /// Returns `r1` from the output of `Decompose(r)`.
 ///
 /// **Input**: `r ∈ Z_q` <br>
-/// **Output**: Integer `r_1`.
+/// **Output**: Integer `r1`.
 pub(crate) fn high_bits(gamma2: i32, r: Zq) -> Zq {
     //
     // 1: (r1, r0) ← Decompose(r)
@@ -112,7 +117,7 @@ pub(crate) fn low_bits(gamma2: i32, r: Zq) -> Zq {
 /// Compute hint bit indicating whether adding `z` to `r` alters the high bits of `r`.
 ///
 /// Input: `z`, `r` ∈ `Z_q` <br>
-/// Output: the hint bit, 1 or 0
+/// Output: Boolean: the hint bit, 1 or 0
 pub(crate) fn make_hint(gamma2: i32, z: Zq, r: Zq) -> i32 {
     //
     // 1: r1 ← HighBits(r)
@@ -122,7 +127,7 @@ pub(crate) fn make_hint(gamma2: i32, z: Zq, r: Zq) -> i32 {
     // Signing passes `z` in (0, q] and `r` in (−q, q), so the sum does not wrap; see `decompose()`
     let v1 = high_bits(gamma2, r.wrapping_add(z));
 
-    // 3: return [[r1 != v1]]
+    // 3: return [[r1 ≠ v1]]
     // A comparison was seen to compile to a branch for PowerPC, so the bit is computed: `r1 ^ v1` is
     // not negative, so its negation is negative exactly when they differ; see `neg_mask()`.
     neg_mask((r1 ^ v1).wrapping_neg()) & 1
@@ -140,7 +145,7 @@ pub(crate) fn make_hint(gamma2: i32, z: Zq, r: Zq) -> i32 {
 /// NIST's list of potential corrections of 31 July 2026 lowers it by 1, as `w1Encode` needs.
 pub(crate) fn use_hint(gamma2: i32, h: Zq, r: Zq) -> Zq {
     //
-    // 1: m ← (q− 1)/(2*γ_2)
+    // 1: m ← (q − 1)/(2γ2)
     // dissolved into steps 3 and 4 below
 
     // 2: (r1, r0) ← Decompose(r)

@@ -27,7 +27,7 @@ January 1, 2027
 
 $ cd formal  # this directory
 $ git rev-parse HEAD:src  # The code in question
-24540d742823e8e96a58b2fbeef1556ae2ca8d74
+5140804d4faa7cca39f92788e4f2d88dc18dba83
 $ time ./check.sh  # Does the proof hold for it?
 1. The crate is translated to Lean; for 64-bit Arm, with Linux and with macOS, that gives the same text; every cfg in src/ is a known one
 2. Lean accepts the proof; what it assumes can be met; what it claims leaves no choice; the library models pass their tests, and each has one
@@ -40,11 +40,11 @@ $ time ./check.sh  # Does the proof hold for it?
    rounding: 8380417 results have the hash of C2SP
 6. The translated copy of the crate passes its own tests, and those of what the proof assumes: check/models.rs, check/shake.rs
    97 pass, 1 ignored, with rustc 1.85.1
-The proof holds for src/ with the git tree 24540d742823e8e96a58b2fbeef1556ae2ca8d74.
+The proof holds for src/ with the git tree 5140804d4faa7cca39f92788e4f2d88dc18dba83.
 
-real	7m18.863s
-user	41m3.148s
-sys	4m28.147s
+real	7m37.388s
+user	44m9.259s
+sys	4m35.777s
 
 $ time check/selftest.sh all  # For a release: ./check.sh all, and then: would it notice a mistake? It plants 148
 1. The crate is translated to Lean; for nine other targets that gives the same text, and for twelve other builds a part of it; every cfg in src/ is a known one
@@ -61,7 +61,7 @@ $ time check/selftest.sh all  # For a release: ./check.sh all, and then: would i
    ML-DSA-87: 100 results have the hash of C2SP
 6. The translated copy of the crate passes its own tests, and those of what the proof assumes: check/models.rs, check/shake.rs
    97 pass, 1 ignored, with rustc 1.85.1
-The proof holds for src/ with the git tree 24540d742823e8e96a58b2fbeef1556ae2ca8d74.
+The proof holds for src/ with the git tree 5140804d4faa7cca39f92788e4f2d88dc18dba83.
 
 Refused, as it should be:
    a line of the crate that only Arm has
@@ -135,9 +135,9 @@ Refused, as it should be:
    a translation that has changed since step 1
 check.sh can say no.
 
-real	42m24.302s
-user	243m14.394s
-sys	18m7.123s
+real	45m34.928s
+user	274m11.418s
+sys	19m31.755s
 ~~~
 
 - The proof holds for the code that the last line of `check.sh` names by its git tree. If `git rev-parse HEAD:src` gives another one today, the code has

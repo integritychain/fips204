@@ -7,9 +7,9 @@
 ![Rust Version][rustc-image]
 
 [FIPS 204] Module-Lattice-Based Digital Signature Standard written in pure Rust for server, desktop, browser and
-embedded applications. The source repository includes examples demonstrating benchmarking, code provenance, an
-embedded target, constant-time statistical measurements, a fuzzing harness, WASM execution, a C FFI shared library and
-Python bindings.
+embedded applications. The source repository includes examples demonstrating formal verification, benchmarking,
+code provenance, an embedded target, constant-time statistical measurements, a fuzzing harness, WASM execution,
+a C FFI shared library and Python bindings.
 
 This crate implements the released FIPS 204 standard (August 13, 2024) in pure Rust with minimal and mainstream
 dependencies, and without any unsafe code. All three security parameter sets are fully functional and tested. Within one

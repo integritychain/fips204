@@ -33,15 +33,15 @@
 //
 // Algorithm 1 ML-DSA.KeyGen() on page 17                   --> from lib.rs to ml_dsa.rs
 // Algorithm 2 ML-DSA.Sign(sk,M,ctx) on page 18             --> lib.rs
-// Algorithm 3 ML-DSA.Verify(pk,M,s,ctx) on page 18         --> lib.rs
+// Algorithm 3 ML-DSA.Verify(pk,M,σ,ctx) on page 18         --> lib.rs
 // Algorithm 4 HashML-DSA.Sign(sk,M,ctx,PH) on page 20      --> lib.rs
-// Algorithm 5 HashML-DSA.Verify(pk,M,s,ctx,PH) on page 21  --> lib.rs
-// Algorithm 6 ML-DSA.KeyGen_internal(x) on page 23         --> ml_dsa.rs
-// Algorithm 7 ML-DSA.Sign_internal(sk,M',rnd) on page 25   --> ml_dsa.rs
-// Algorithm 8 ML-DSA.Verify_internal(pk,M',s) on page 27   --> ml_dsa.rs
-// Algorithm 9 IntegerToBits(x,a) on page 28               --> (optimized away) conversion.rs
-// Algorithm 10 BitsToInteger(y,a) on page 28               --> (optimized away) conversion.rs
-// Algorithm 11 IntegerToBytes(x,a) on page 28              --> (optimized away) conversion.rs
+// Algorithm 5 HashML-DSA.Verify(pk,M,σ,ctx,PH) on page 21  --> lib.rs
+// Algorithm 6 ML-DSA.KeyGen_internal(ξ) on page 23         --> ml_dsa.rs
+// Algorithm 7 ML-DSA.Sign_internal(sk,M′,rnd) on page 25   --> ml_dsa.rs
+// Algorithm 8 ML-DSA.Verify_internal(pk,M′,σ) on page 27   --> ml_dsa.rs
+// Algorithm 9 IntegerToBits(x,α) on page 28                --> (optimized away) conversion.rs
+// Algorithm 10 BitsToInteger(y,α) on page 28               --> (optimized away) conversion.rs
+// Algorithm 11 IntegerToBytes(x,α) on page 28              --> (optimized away) conversion.rs
 // Algorithm 12 BitsToBytes(y) on page 29                   --> (optimized away) conversion.rs
 // Algorithm 13 BytesToBits(z) on page 29                   --> (optimized away) conversion.rs
 // Algorithm 14 CoeffFromThreeBytes(b0,b1,b2) on page 29    --> conversion.rs
@@ -56,7 +56,7 @@
 // Algorithm 23 pkDecode(pk) on page 33                     --> encodings.rs
 // Algorithm 24 skEncode(ρ,K,tr,s1,s2,t0) on page 34        --> encodings.rs
 // Algorithm 25 skDecode(sk) on page 34                     --> encodings.rs
-// Algorithm 26 sigEncode(c˜,z,h) on page 35                --> encodings.rs
+// Algorithm 26 sigEncode(c̃,z,h) on page 35                 --> encodings.rs
 // Algorithm 27 sigDecode(σ) on page 35                     --> encodings.rs
 // Algorithm 28 w1Encode(w1) on page 35                     --> encodings.rs
 // Algorithm 29 SampleInBall(ρ) on page 36                  --> hashing.rs
@@ -64,7 +64,7 @@
 // Algorithm 31 RejBoundedPoly(ρ) on page 37                --> hashing.rs
 // Algorithm 32 ExpandA(ρ) on page 38                       --> hashing.rs
 // Algorithm 33 ExpandS(ρ) on page 38                       --> hashing.rs
-// Algorithm 34 ExpandMask(ρ,µ) on page 38                  --> hashing.rs
+// Algorithm 34 ExpandMask(ρ,μ) on page 38                  --> hashing.rs
 // Algorithm 35 Power2Round(r) on page 40                   --> high_low.rs
 // Algorithm 36 Decompose(r) on page 40                     --> high_low.rs
 // Algorithm 37 HighBits(r) on page 40                      --> high_low.rs
@@ -72,13 +72,13 @@
 // Algorithm 39 MakeHint(z,r) on page 41                    --> high_low.rs
 // Algorithm 40 UseHint(h,r) on page 41                     --> high_low.rs
 // Algorithm 41 NTT(w) on page 43                           --> ntt.rs
-// Algorithm 42 NTT−1(wˆ) on page 44                        --> ntt.rs
-// Algorithm 43 BitRev8(m) on page 44                       --> not needed (precomputed zeta table)
-// Algorithm 44 AddNTT(a,b)̂ on page 45                      --> not implemented standalone
-// Algorithm 45 MultiplyNTT(a,b)̂ on page 45                 --> helpers.rs
-// Algorithm 46 AddVectorNTT(v,w) on page 45                --> not implemented standalone
-// Algorithm 47 ScalarVectorNTT(c,v)̂ on page 46             --> not implemented standalone
-// Algorithm 48 MatrixVectorNTT(M,v) on page 46             --> helpers.rs
+// Algorithm 42 NTT−1(ŵ) on page 44                         --> ntt.rs
+// Algorithm 43 BitRev8(m) on page 44                       --> helpers.rs (`reverse_bits()`, zetas)
+// Algorithm 44 AddNTT(â,b̂) on page 45                      --> not implemented standalone
+// Algorithm 45 MultiplyNTT(â,b̂) on page 45                 --> not implemented standalone
+// Algorithm 46 AddVectorNTT(v̂,ŵ) on page 45                --> not implemented standalone
+// Algorithm 47 ScalarVectorNTT(ĉ,v̂) on page 46             --> not implemented standalone
+// Algorithm 48 MatrixVectorNTT(M̂,v̂) on page 46             --> helpers.rs
 // Algorithm 49 MontgomeryReduce(a) on page 50              --> helpers.rs
 // Types are in types.rs, traits are in traits.rs...
 
@@ -98,7 +98,7 @@
 // Test and measurement hooks are `#[deprecated]` and live behind non-default features, so a
 // normal build never has them. The `acvp-internal` feature adds `#[doc(hidden)]` methods
 // `sign_internal()`, `sign_mu()`, `verify_internal()` and `verify_mu()`, so that every NIST
-// vector runs, including the internal and external-µ groups. The crate's own tests enable it
+// vector runs, including the internal and external-μ groups. The crate's own tests enable it
 // through a dev-dependency on the crate itself. The dudect harness enables `dudect`.
 
 /// The `rand_core` types are re-exported so that users of fips204 do not
@@ -132,6 +132,7 @@ const MAX_PREHASH_LEN: usize = 1024;
 /// ends and the digest begins. For an OID in [`pre_hash`], `hash` must be exactly as long as that
 /// function's output: the library does not hash, so this catches a message passed where its digest
 /// belongs. Any other OID takes a digest of 1 to 1024 bytes.
+/// FIPS 204 has no such checks: its Algorithms 4 and 5 take the message and hash it themselves.
 fn check_pre_hash(hash: &[u8], hash_oid: &[u8]) -> Result<(), &'static str> {
     helpers::ensure!(!hash_oid.is_empty(), "HashML-DSA.Sign: OID is empty");
     helpers::ensure!(
@@ -177,6 +178,7 @@ macro_rules! functionality {
         use rand_core::{CryptoRngCore, RngCore};
 
         use crate::{D, Q};
+        // β = τ ⋅ η (Table 1); c̃ has λ/4 bytes; w1Encode(w_1) has `W1_LEN` bytes (Algorithm 28)
         const BETA: i32 = TAU * ETA;
         #[allow(clippy::integer_division_remainder_used)]
         const LAMBDA_DIV4: usize = LAMBDA / 4;
@@ -314,7 +316,7 @@ macro_rules! functionality {
                 KG::key_gen(rng)
             }
 
-            /// # Algorithm 1 in `KeyGen` trait
+            /// # Algorithm 6 in `KeyGen` trait
             fn keygen_from_seed(xi: &[u8; 32]) -> (Self::PublicKey, Self::PrivateKey) {
                 helpers::wipe_after::<WIPE_GENERATE, _>(|| {
                     ml_dsa::key_gen_internal::<CTEST, K, L, PK_LEN>(ETA, xi)
@@ -369,7 +371,7 @@ macro_rules! functionality {
                 // 9:  (blank line in spec)
 
                 // 10: 𝑀 ′ ← BytesToBits(IntegerToBytes(0, 1) ∥ IntegerToBytes(|𝑐𝑡𝑥|, 1) ∥ 𝑐𝑡𝑥) ∥ 𝑀
-                // Note: step 6 of sign_internal() is done here, as µ ← H(BytesToBits(tr)||𝑀′, 64)
+                // Note: step 6 of sign_internal() is done here, as μ ← H(BytesToBits(tr)||M′, 64)
                 let head = [&self.tr[..], &[0u8], &[ctx.len().to_le_bytes()[0]], ctx];
 
                 // 11: 𝜎 ← ML-DSA.Sign_internal(𝑠𝑘, 𝑀 ′ , 𝑟𝑛𝑑)
@@ -400,6 +402,7 @@ macro_rules! functionality {
                 // 3: end if
                 helpers::ensure!(ctx.len() < 256, "HashML-DSA.Sign: ctx too long");
                 // The OID must be DER, and the digest must fit it. Checked before drawing randomness.
+                // (These checks are not in Algorithm 4.)
                 crate::check_pre_hash(hash, hash_oid)?;
 
                 // 4:  (blank line in spec)
@@ -411,10 +414,10 @@ macro_rules! functionality {
                 // --> done in `sign_with()`
 
                 // 9:  (blank line in spec)
-                // steps 10-22 are performed outside of this module
+                // steps 10-22 are performed outside of this module, by the caller
 
                 // 23: 𝑀 ′ ← BytesToBits(IntegerToBytes(1, 1) ∥ IntegerToBytes(|𝑐𝑡𝑥|, 1) ∥ 𝑐𝑡𝑥 ∥ OID ∥ PH𝑀 )
-                // Note: step 6 of sign_internal() is done here, as µ ← H(BytesToBits(tr)||𝑀′, 64)
+                // Note: step 6 of sign_internal() is done here, as μ ← H(BytesToBits(tr)||M′, 64)
                 let head =
                     [&self.tr[..], &[1u8], &[ctx.len().to_le_bytes()[0]], ctx, hash_oid, hash];
 
@@ -433,12 +436,13 @@ macro_rules! functionality {
 
 
         impl PrivateKey {
-            /// Algorithm 7, with the generator of rnd and a function that gives µ (step 6). Every
+            /// Algorithm 7, with the generator of rnd and a function that gives μ (step 6). Every
             /// way to sign ends here, also the ACVP hooks below.
             fn sign_with(
                 &self, rng: &mut dyn RngCore, mu: &dyn Fn() -> [u8; 64],
             ) -> Result<[u8; SIG_LEN], &'static str> {
                 helpers::wipe_after::<WIPE_SIGN, _>(|| {
+                    // Steps 5 to 8 of Algorithms 2 and 4: rnd ← 𝔹^{32}, or ⊥ if that fails
                     // rnd is wiped when it goes out of scope (FIPS 204 §3.6.3)
                     let mut rnd = zeroize::Zeroizing::new([0u8; 32]);
                     rng.try_fill_bytes(&mut rnd[..])
@@ -469,6 +473,7 @@ macro_rules! functionality {
                 // 1: if |ctx| > 255 then
                 // 2:   return ⊥    ▷ return an error indication if the context string is too long
                 // 3: end if
+                // --> `false`, as step 2 in NIST's list of potential corrections of 31 July 2026
                 if ctx.len() > 255 {
                     return false;
                 };
@@ -476,7 +481,7 @@ macro_rules! functionality {
                 // 4:  (blank line in spec)
 
                 // 5: 𝑀′ ← BytesToBits(IntegerToBytes(0, 1) ∥ IntegerToBytes(|ctx|, 1) ∥ ctx) ∥ 𝑀
-                // Note: step 7 of verify_internal() is done here, as µ ← H(BytesToBits(tr)||𝑀′, 64)
+                // Note: step 7 of verify_internal() is done here, as μ ← H(BytesToBits(tr)||M′, 64)
                 let head = [&self.tr[..], &[0u8], &[ctx.len().to_le_bytes()[0]], ctx];
 
                 // 6: return ML-DSA.Verify_internal(pk, 𝑀′, 𝜎)
@@ -503,15 +508,16 @@ macro_rules! functionality {
                     return false;
                 };
                 // Same checks as HashML-DSA.Sign: a DER OID, and a digest that fits it.
+                // (These checks are not in Algorithm 5.)
                 if crate::check_pre_hash(hash, hash_oid).is_err() {
                     return false;
                 }
 
                 // 4:  (blank line in spec)
-                // steps 5-17 are performed outside of this module.
+                // steps 5-17 are performed outside of this module, by the caller.
 
                 // 18: 𝑀′ ← BytesToBits(IntegerToBytes(1, 1) ∥ IntegerToBytes(|ctx|, 1) ∥ ctx ∥ OID ∥ PH𝑀 )
-                // Note: step 7 of verify_internal() is done here, as µ ← H(BytesToBits(tr)||𝑀′, 64)
+                // Note: step 7 of verify_internal() is done here, as μ ← H(BytesToBits(tr)||M′, 64)
                 let head =
                     [&self.tr[..], &[1u8], &[ctx.len().to_le_bytes()[0]], ctx, hash_oid, hash];
 
@@ -523,7 +529,7 @@ macro_rules! functionality {
 
 
         impl PublicKey {
-            /// Algorithm 8, with a function that gives µ (step 7). Every way to verify ends here,
+            /// Algorithm 8, with a function that gives μ (step 7). Every way to verify ends here,
             /// also the ACVP hooks below.
             fn verify_with(&self, mu: &dyn Fn() -> [u8; 64], sig: &[u8; SIG_LEN]) -> bool {
                 // As a `usize`: the unused part of a register that holds a `bool` can contain other
@@ -560,12 +566,12 @@ macro_rules! functionality {
             pub fn sign_internal(
                 &self, rng: &mut impl CryptoRngCore, m: &[u8], hedged: bool,
             ) -> Result<[u8; SIG_LEN], &'static str> {
-                // 6: µ ← H(BytesToBits(tr)||𝑀′, 64)
+                // 6: μ ← H(BytesToBits(tr)||M′, 64)
                 let head = [&self.tr[..], m];
                 self.sign_hook(rng, &|| ml_dsa::mu(&head, &[]), hedged)
             }
 
-            /// Algorithm 7 from step 7 on, with the message representative µ given by the
+            /// Algorithm 7 without step 6: the message representative μ is given by the
             /// caller (the NIST `externalMu` groups). See [`PrivateKey::sign_internal`].
             ///
             /// # Errors
@@ -602,12 +608,12 @@ macro_rules! functionality {
             #[doc(hidden)]
             #[must_use]
             pub fn verify_internal(&self, m: &[u8], sig: &[u8; SIG_LEN]) -> bool {
-                // 7: µ ← H(BytesToBits(tr)||𝑀′, 64)
+                // 7: μ ← (H(BytesToBits(tr)||M′, 64))
                 let head = [&self.tr[..], m];
                 self.verify_with(&|| ml_dsa::mu(&head, &[]), sig)
             }
 
-            /// Algorithm 8 from step 8 on, with the message representative µ given by the
+            /// Algorithm 8 without steps 6 and 7: the message representative μ is given by the
             /// caller (the NIST `externalMu` groups). See [`PrivateKey::sign_internal`].
             #[deprecated(
                 since = "0.5.0",
@@ -637,6 +643,7 @@ macro_rules! functionality {
 
             fn to_bytes(&self) -> Self::Bytes {
                 helpers::wipe_after::<WIPE_LOAD, _>(|| {
+                    // Step 10 of Algorithm 6, on demand: sk ← skEncode(ρ, K, tr, s_1, s_2, t_0)
                     // Extract the pre-computes
                     let PrivateKey { rho, cap_k, tr, s_1_hat, s_2_hat, t_0_hat } = self;
 
@@ -684,6 +691,7 @@ macro_rules! functionality {
 
 
             fn to_bytes(&self) -> Self::Bytes {
+                // Step 8 of Algorithm 6, on demand: pk ← pkEncode(ρ, t_1)
                 // Extract the pre-computes
                 let PublicKey { rho, tr: _tr, t1_d2_hat } = self;
 
@@ -879,6 +887,7 @@ macro_rules! functionality {
 /// See the top-level [crate] documentation for example code that implements the above flow.
 #[cfg(feature = "ml-dsa-44")]
 pub mod ml_dsa_44 {
+    // FIPS 204 Table 1 on page 15; the three lengths in bytes are from Table 2 on page 16
     const TAU: i32 = 39;
     const LAMBDA: usize = 128;
     const GAMMA1: i32 = 1 << 17;
@@ -920,6 +929,7 @@ pub mod ml_dsa_44 {
 /// [`ml_dsa_65::PublicKey`] struct to verify the message with the `Signature` byte array.
 #[cfg(feature = "ml-dsa-65")]
 pub mod ml_dsa_65 {
+    // FIPS 204 Table 1 on page 15; the three lengths in bytes are from Table 2 on page 16
     const TAU: i32 = 49;
     const LAMBDA: usize = 192;
     const GAMMA1: i32 = 1 << 19;
@@ -961,6 +971,7 @@ pub mod ml_dsa_65 {
 /// [`ml_dsa_87::PublicKey`] struct to verify the message with the `Signature` byte array.
 #[cfg(feature = "ml-dsa-87")]
 pub mod ml_dsa_87 {
+    // FIPS 204 Table 1 on page 15; the three lengths in bytes are from Table 2 on page 16
     const TAU: i32 = 60;
     const LAMBDA: usize = 256;
     const GAMMA1: i32 = 1 << 19;
