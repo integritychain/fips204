@@ -62,8 +62,8 @@ pub(crate) fn pk_decode<const K: usize, const PK_LEN: usize>(
     for i in 0..K {
         //
         // 3: t1[i] ← SimpleBitUnpack(zi, 2^{bitlen(q−1)−d} − 1)    ▷ This is always in the correct range
-        let z = &pk[32 + 32 * i * BLQD..32 + 32 * (i + 1) * BLQD];
-        simple_bit_unpack(z, (1 << BLQD) - 1, &mut t1[i]);
+        let z_i = &pk[32 + 32 * i * BLQD..32 + 32 * (i + 1) * BLQD];
+        simple_bit_unpack(z_i, (1 << BLQD) - 1, &mut t1[i]);
         //
         // 4: end for
     }
@@ -81,22 +81,22 @@ pub(crate) fn pk_decode<const K: usize, const PK_LEN: usize>(
 /// This is only used in `PrivateKey::to_bytes()`.
 ///
 /// **Input**: `ρ ∈ 𝔹^{32}`, `K ∈ 𝔹^{32}`, `tr ∈ 𝔹^{64}`,
-///            `s_1 ∈ R^ℓ` with coefficients in `[−η, η]`,
-///            `s_2 ∈ R^k` with coefficients in `[−η, η]`,
-///            `t_0 ∈ R^k` with coefficients in `[−2^{d-1}+1, 2^{d-1}]`.
+///            `s1 ∈ R^ℓ` with coefficients in `[−η, η]`,
+///            `s2 ∈ R^k` with coefficients in `[−η, η]`,
+///            `t0 ∈ R^k` with coefficients in `[−2^{d-1}+1, 2^{d-1}]`.
 ///             Security parameter `η` (eta) must be either 2 or 4.<br>
 /// **Output**: Private key, `sk ∈ 𝔹^{32+32+64+32·((k+ℓ)·bitlen(2·η)+d·k)}`
 // The key is written into the caller's buffer, so that no second copy of it is left behind.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sk_encode<const K: usize, const L: usize, const SK_LEN: usize>(
-    eta: i32, rho: &[u8; 32], k: &[u8; 32], tr: &[u8; 64], s_1: &[R; L], s_2: &[R; K],
-    t_0: &[R; K], sk: &mut [u8; SK_LEN],
+    eta: i32, rho: &[u8; 32], cap_k: &[u8; 32], tr: &[u8; 64], s1: &[R; L], s2: &[R; K],
+    t0: &[R; K], sk: &mut [u8; SK_LEN],
 ) {
     let top = 1 << (D - 1);
     debug_assert!((eta == 2) || (eta == 4), "Alg 24: incorrect eta");
-    debug_assert!(s_1.iter().all(|x| is_in_range(x, eta, eta)), "Alg 24: s1 out of range");
-    debug_assert!(s_2.iter().all(|x| is_in_range(x, eta, eta)), "Alg 24: s2 out of range");
-    debug_assert!(t_0.iter().all(|x| is_in_range(x, top - 1, top)), "Alg 24: t0 out of range");
+    debug_assert!(s1.iter().all(|x| is_in_range(x, eta, eta)), "Alg 24: s1 out of range");
+    debug_assert!(s2.iter().all(|x| is_in_range(x, eta, eta)), "Alg 24: s2 out of range");
+    debug_assert!(t0.iter().all(|x| is_in_range(x, top - 1, top)), "Alg 24: t0 out of range");
     debug_assert_eq!(
         SK_LEN,
         128 + 32 * ((K + L) * bit_length(2 * eta) + D as usize * K),
@@ -105,7 +105,7 @@ pub(crate) fn sk_encode<const K: usize, const L: usize, const SK_LEN: usize>(
 
     // 1: sk ← ρ || K || tr
     sk[0..32].copy_from_slice(rho);
-    sk[32..64].copy_from_slice(k);
+    sk[32..64].copy_from_slice(cap_k);
     sk[64..128].copy_from_slice(tr);
 
     // 2: for i from 0 to ℓ − 1 do
@@ -114,7 +114,7 @@ pub(crate) fn sk_encode<const K: usize, const L: usize, const SK_LEN: usize>(
     for i in 0..L {
         //
         // 3: sk ← sk || BitPack (s1[i], η, η)
-        bit_pack(&s_1[i], eta, eta, &mut sk[start + i * step..start + (i + 1) * step]);
+        bit_pack(&s1[i], eta, eta, &mut sk[start + i * step..start + (i + 1) * step]);
 
         // 4: end for
     }
@@ -124,7 +124,7 @@ pub(crate) fn sk_encode<const K: usize, const L: usize, const SK_LEN: usize>(
     for i in 0..K {
         //
         // 6: sk ← sk || BitPack (s2[i], η, η)
-        bit_pack(&s_2[i], eta, eta, &mut sk[start + i * step..start + (i + 1) * step]);
+        bit_pack(&s2[i], eta, eta, &mut sk[start + i * step..start + (i + 1) * step]);
 
         // 7: end for
     }
@@ -135,7 +135,7 @@ pub(crate) fn sk_encode<const K: usize, const L: usize, const SK_LEN: usize>(
     for i in 0..K {
         //
         // 9: sk ← sk || BitPack (t0[i], 2^{d−1} − 1, 2^{d−1})
-        bit_pack(&t_0[i], top - 1, top, &mut sk[start + i * step..start + (i + 1) * step]);
+        bit_pack(&t0[i], top - 1, top, &mut sk[start + i * step..start + (i + 1) * step]);
 
         // 10: end for
     }
@@ -155,14 +155,14 @@ pub(crate) fn sk_encode<const K: usize, const L: usize, const SK_LEN: usize>(
 /// **Input**:  Private key, `sk ∈ 𝔹^{32+32+64+32·((ℓ+k)·bitlen(2η)+d·k)}`
 ///             Security parameter `η` (eta) must be either 2 or 4.<br>
 /// **Output**: `ρ ∈ 𝔹^{32}`, `K ∈ 𝔹^{32}`, `tr ∈ 𝔹^{64}`,
-///             `s_1 ∈ R^ℓ`, `s_2 ∈ R^k`, `t_0 ∈ R^k` with coefficients in `[−2^{d−1}+1, 2^{d−1}]`,
+///             `s1 ∈ R^ℓ`, `s2 ∈ R^k`, `t0 ∈ R^k` with coefficients in `[−2^{d−1}+1, 2^{d−1}]`,
 ///             written in place; see `ntt_into()`.
 ///
 /// # Errors
-/// Returns an error when an `s_1` or `s_2` coefficient is outside `[−η, η]`. <br>
+/// Returns an error when an `s1` or `s2` coefficient is outside `[−η, η]`. <br>
 #[allow(clippy::type_complexity)]
 pub(crate) fn sk_decode<'a, const K: usize, const L: usize, const SK_LEN: usize>(
-    eta: i32, sk: &'a [u8; SK_LEN], s_1: &mut [R; L], s_2: &mut [R; K], t_0: &mut [R; K],
+    eta: i32, sk: &'a [u8; SK_LEN], s1: &mut [R; L], s2: &mut [R; K], t0: &mut [R; K],
 ) -> Result<(&'a [u8; 32], &'a [u8; 32], &'a [u8; 64]), &'static str> {
     const TOP: i32 = 1 << (D - 1);
     debug_assert!((eta == 2) || (eta == 4), "Alg 25: incorrect eta");
@@ -175,7 +175,7 @@ pub(crate) fn sk_decode<'a, const K: usize, const L: usize, const SK_LEN: usize>
     // 1: (ρ, K, tr, y_0, …, y_{ℓ−1}, z_0, …, z_{k−1}, w_0, …, w_{k−1}) ∈
     //    𝔹^32 × 𝔹^32 × 𝔹^64 × (𝔹^{32·bitlen(2η)})^ℓ × (𝔹^{32·bitlen(2η)})^k × (𝔹^{32d})^k ← sk
     let rho = <&[u8; 32]>::try_from(&sk[0..32]).expect("Alg 25: try_from1 fail");
-    let k = <&[u8; 32]>::try_from(&sk[32..64]).expect("Alg 25: try_from2 fail");
+    let cap_k = <&[u8; 32]>::try_from(&sk[32..64]).expect("Alg 25: try_from2 fail");
     let tr = <&[u8; 64]>::try_from(&sk[64..128]).expect("Alg 25: try_from3 fail");
     // y, z & w unpack is done inline below...
 
@@ -185,7 +185,7 @@ pub(crate) fn sk_decode<'a, const K: usize, const L: usize, const SK_LEN: usize>
     for i in 0..L {
         //
         // 3: s1[i] ← BitUnpack(yi, η, η)   ▷ this may lie outside [−η, η] if input is malformed
-        bit_unpack(&sk[start + i * step..start + (i + 1) * step], eta, eta, &mut s_1[i]);
+        bit_unpack(&sk[start + i * step..start + (i + 1) * step], eta, eta, &mut s1[i]);
 
         // 4: end for
     }
@@ -195,7 +195,7 @@ pub(crate) fn sk_decode<'a, const K: usize, const L: usize, const SK_LEN: usize>
     for i in 0..K {
         //
         // 6: s2[i] ← BitUnpack(zi, η, η) ▷ this may lie outside [−η, η] if input is malformed
-        bit_unpack(&sk[start + i * step..start + (i + 1) * step], eta, eta, &mut s_2[i]);
+        bit_unpack(&sk[start + i * step..start + (i + 1) * step], eta, eta, &mut s2[i]);
 
         // 7: end for
     }
@@ -205,7 +205,7 @@ pub(crate) fn sk_decode<'a, const K: usize, const L: usize, const SK_LEN: usize>
     // exactly when x is outside [−η, η].
     let mut bad = 0i32;
     // Form required by formal verification: two loops, not `flat_map()`
-    for p in s_1.iter().chain(s_2.iter()) {
+    for p in s1.iter().chain(s2.iter()) {
         for &x in &p.0 {
             bad |= (eta - x) | (x + eta);
         }
@@ -218,7 +218,7 @@ pub(crate) fn sk_decode<'a, const K: usize, const L: usize, const SK_LEN: usize>
     for i in 0..K {
         //
         // 9: t0[i] ← BitUnpack(wi, 2^{d−1} − 1, 2^{d−1})   ▷ this is always in the correct range
-        bit_unpack(&sk[start + i * step..start + (i + 1) * step], TOP - 1, TOP, &mut t_0[i]);
+        bit_unpack(&sk[start + i * step..start + (i + 1) * step], TOP - 1, TOP, &mut t0[i]);
 
         // 10: end for
     }
@@ -227,7 +227,7 @@ pub(crate) fn sk_decode<'a, const K: usize, const L: usize, const SK_LEN: usize>
     debug_assert_eq!(start + K * step, sk.len(), "Alg 25: length miscalc");
 
     // 11: return (ρ, K, tr, s1, s2, t0)    ▷ s1, s2 and t0 are written in place
-    Ok((rho, k, tr))
+    Ok((rho, cap_k, tr))
 }
 
 

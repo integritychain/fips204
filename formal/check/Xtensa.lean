@@ -24,8 +24,8 @@ def helpers.upper_halves (a : Std.I64) (t : Std.I32) : Result Std.I64 := do
 def helpers.mont_reduce (a : Std.I64) : Result Std.I32 := do
   let i ← lift (IScalar.cast .I32 a)
   let t ← lift (core.num.I32.wrapping_mul i helpers.mont_reduce.QINV)
-  let res ← helpers.upper_halves a t
-  ok (IScalar.cast .I32 res)
+  let r ← helpers.upper_halves a t
+  ok (IScalar.cast .I32 r)
 /-- **upper_halves**: (a − t·q) / 2^32 from the upper halves alone, where a − t·q is a multiple of 2^32 -/
 theorem upper_halves_spec (a : Std.I64) (t : Std.I32) (r : ℤ) (h1 : -17996808479301632 ≤ a.val) (h2 : a.val ≤ 17996808470921215)
     (hr : a.val - t.val * q = r * 2^32) (r1 : -q < r) (r2 : r < q) :

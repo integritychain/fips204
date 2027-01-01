@@ -133,8 +133,8 @@ pub(crate) fn inv_ntt_into<const KL: usize>(w_hat: &[T; KL], w_out: &mut [R; KL]
     // 3: end for
     // Form required by formal verification: an index, not `zip()`
     for (k, out) in w_out.iter_mut().enumerate() {
-        for (n, o) in out.0.iter_mut().enumerate() {
-            *o = partial_reduce32(w_hat[k].0[n]);
+        for (j, w_j) in out.0.iter_mut().enumerate() {
+            *w_j = partial_reduce32(w_hat[k].0[j]);
         }
     }
 
@@ -196,8 +196,8 @@ pub(crate) fn inv_ntt_into<const KL: usize>(w_hat: &[T; KL], w_out: &mut [R; KL]
         // 21: f ← 8347681          ▷ f = 256^{−1} mod q
         // 22: for j from 0 to 255 do
         // 23: w_j ← (f · w_j) mod q    ▷ with `F_MONT` for f; reduced into [0, q)
-        for i in &mut w_poly.0 {
-            *i = full_reduce32(mont_reduce(F_MONT * i64::from(*i)));
+        for w_j in &mut w_poly.0 {
+            *w_j = full_reduce32(mont_reduce(F_MONT * i64::from(*w_j)));
         }
 
         // 24: end for

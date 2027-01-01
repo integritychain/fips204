@@ -19,9 +19,9 @@ pub(crate) fn power2round(r: &R) -> (R, R) {
     // 2: r0 ← r⁺ mod±2^d
     // 3: return ((r⁺ − r0)/2^d, r0)
     // The high part first: (r + 2^(d−1) − 1) >> d is (r⁺ − r0)/2^d, and r0 is the rest of r
-    let r_1 = R(core::array::from_fn(|n| (r.0[n] + (1 << (D - 1)) - 1) >> D));
-    let r_0 = R(core::array::from_fn(|n| r.0[n] - (r_1.0[n] << D)));
-    (r_1, r_0)
+    let r1 = R(core::array::from_fn(|n| (r.0[n] + (1 << (D - 1)) - 1) >> D));
+    let r0 = R(core::array::from_fn(|n| r.0[n] - (r1.0[n] << D)));
+    (r1, r0)
 }
 
 
@@ -30,18 +30,19 @@ pub(crate) fn power2round(r: &R) -> (R, R) {
 ///
 /// If using the 'centered' `r0` yields `r1 = (q - 1)/(2*gamma2)` then the result should
 /// be adjusted by setting `r1` to `0`, and subtracting `1` from `r0`. This happens for every
-/// `rp = r mod q` in `[q - gamma2, q - 1]`; only the first, shown here, gives `r0 = -gamma2`: <br>
-/// `        gamma2        rp      r0'   r1'        r0     r1` <br>
+/// `r_plus = r mod q` in `[q - gamma2, q - 1]`; only the first, shown here, gives
+/// `r0 = -gamma2`: <br>
+/// `        gamma2    r_plus      r0'   r1'        r0     r1` <br>
 /// `         95232   8285185   -95231    44    -95232      0` <br>
 /// `        261888   8118529  -261887    16   -261888      0` <br>
-/// For each `gamma2` and the specific `r mod q` value, `r0'` is `rp mod± 2*gamma2`, and
-/// `r1'` is `(rp - r0') / (2*gamma2)`. Values `(r0,r1)` are the values that must be returned in
+/// For each `gamma2` and the specific `r mod q` value, `r0'` is `r_plus mod± 2*gamma2`, and
+/// `r1'` is `(r_plus - r0') / (2*gamma2)`. Values `(r0,r1)` are the values that must be returned in
 /// that case.
 ///
 /// **Input**: `r ∈ Z_q` <br>
 /// **Output**: Integers `(r1, r0)`.
 pub(crate) fn decompose(gamma2: i32, r: Zq) -> (Zq, Zq) {
-    // 1: r⁺ ← r mod q    ▷ `rp` below
+    // 1: r⁺ ← r mod q    ▷ `r_plus` below
     // 2: r0 ← r⁺ mod±(2γ2)
     // 3: if r⁺ − r0 = q − 1 then
     // 4: r1 ← 0
@@ -50,36 +51,36 @@ pub(crate) fn decompose(gamma2: i32, r: Zq) -> (Zq, Zq) {
     // 7: end if
 
     // `r` is secret when signing, so the arithmetic wraps, as in `partial_reduce32()`: a release
-    // build with overflow checks on then has no overflow-check branch on it. With `rp` in [0, q)
-    // nothing below wraps.
-    let rp = full_reduce32(r);
-    let mut xr1;
+    // build with overflow checks on then has no overflow-check branch on it. With `r_plus` in
+    // [0, q) nothing below wraps.
+    let r_plus = full_reduce32(r);
+    let mut r1;
     if gamma2 & (1 << 17) == 0 {
         // ml-dsa-44
-        xr1 = rp.wrapping_add(127) >> 7;
-        xr1 = xr1.wrapping_mul(11275).wrapping_add(1 << 23) >> 24;
-        // `xr1` is in [0, 44] and 44 becomes 0 (steps 3 and 4). The usual `xr1 ^= mask & xr1` was
-        // seen to compile to a branch on `xr1` for x86_64 when overflow checks are on (rustc 1.85
+        r1 = r_plus.wrapping_add(127) >> 7;
+        r1 = r1.wrapping_mul(11275).wrapping_add(1 << 23) >> 24;
+        // `r1` is in [0, 44] and 44 becomes 0 (steps 3 and 4). The usual `r1 ^= mask & r1` was
+        // seen to compile to a branch on `r1` for x86_64 when overflow checks are on (rustc 1.85
         // and 1.100), so 44 (0x2c) is subtracted under the mask instead.
-        xr1 = xr1.wrapping_sub(0x2c & neg_mask(43_i32.wrapping_sub(xr1)));
+        r1 = r1.wrapping_sub(0x2c & neg_mask(43_i32.wrapping_sub(r1)));
     } else {
         // ml-dsa-65 and ml-dsa-87
-        xr1 = rp.wrapping_add(127) >> 7;
-        xr1 = xr1.wrapping_mul(1025).wrapping_add(1 << 21) >> 22;
-        // `xr1` is in [0, 16] and 16 becomes 0 (steps 3 and 4)
-        xr1 &= 15;
+        r1 = r_plus.wrapping_add(127) >> 7;
+        r1 = r1.wrapping_mul(1025).wrapping_add(1 << 21) >> 22;
+        // `r1` is in [0, 16] and 16 becomes 0 (steps 3 and 4)
+        r1 &= 15;
     }
 
-    // r0 from r1: `rp − xr1·2·gamma2` is the r0 of step 2, unless steps 3 and 4 made `xr1` zero:
-    // only then is it above q/2 (it is `rp` itself), and subtracting q gives r0 − 1 (step 5).
-    let xr0 = rp.wrapping_sub(xr1.wrapping_mul(2).wrapping_mul(gamma2));
-    let xr0 = xr0.wrapping_sub(neg_mask(HALF_Q.wrapping_sub(xr0)) & Q);
+    // r0 from r1: `r_plus − r1·2·gamma2` is the r0 of step 2, unless steps 3 and 4 made `r1` zero:
+    // only then is it above q/2 (it is `r_plus` itself), and subtracting q gives r0 − 1 (step 5).
+    let r0 = r_plus.wrapping_sub(r1.wrapping_mul(2).wrapping_mul(gamma2));
+    let r0 = r0.wrapping_sub(neg_mask(HALF_Q.wrapping_sub(r0)) & Q);
 
     // Reconstruct/validate outputs
-    debug_assert_eq!(r.rem_euclid(Q), (xr1 * 2 * gamma2 + xr0).rem_euclid(Q), "Alg 36: fails");
+    debug_assert_eq!(r.rem_euclid(Q), (r1 * 2 * gamma2 + r0).rem_euclid(Q), "Alg 36: fails");
 
     // 8: return (r1, r0)
-    (xr1, xr0)
+    (r1, r0)
 }
 
 
@@ -99,10 +100,10 @@ pub(crate) fn high_bits(gamma2: i32, r: Zq) -> Zq {
 
 
 /// # Algorithm 38: `LowBits(r)` on page 41.
-/// Returns `r_0` from the output of Decompose (r).
+/// Returns `r0` from the output of Decompose (r).
 ///
 /// **Input**: `r ∈ Z_q` <br>
-/// **Output**: Integer `r_0`.
+/// **Output**: Integer `r0`.
 pub(crate) fn low_bits(gamma2: i32, r: Zq) -> Zq {
     //
     // 1: (r1, r0) ← Decompose(r)
@@ -141,7 +142,7 @@ pub(crate) fn make_hint(gamma2: i32, z: Zq, r: Zq) -> i32 {
 /// does not need to be constant time
 ///
 /// **Input**: Boolean `h` (cast in `Z_q`), `r` ∈ `Z_q` <br>
-/// **Output**: `r_1 ∈ Z` with `0 ≤ r_1 ≤ (q − 1)/(2·γ_2) − 1`. FIPS 204 has `(q − 1)/(2·γ_2)`;
+/// **Output**: `r1 ∈ Z` with `0 ≤ r1 ≤ (q − 1)/(2·γ_2) − 1`. FIPS 204 has `(q − 1)/(2·γ_2)`;
 /// NIST's list of potential corrections of 31 July 2026 lowers it by 1, as `w1Encode` needs.
 pub(crate) fn use_hint(gamma2: i32, h: Zq, r: Zq) -> Zq {
     //

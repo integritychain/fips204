@@ -100,12 +100,12 @@ pub(crate) fn sample_in_ball<const CTEST: bool>(tau: i32, rho: &[u8]) -> R {
 
     // 2: ctx ← H.Init()
     // 3: ctx ← H.Absorb(ctx, 𝜌)
-    let mut h_ctx = h256_xof(&[rho]); // init and absorb
+    let mut ctx = h256_xof(&[rho]); // init and absorb
 
     // 4: (ctx, 𝑠) ← H.Squeeze(ctx, 8)
     // 5: h ← BytesToBits(s)    ▷ h is a bit string of length 64
-    let mut h = [0u8; 8];
-    h_ctx.read(&mut h); // Save the first 8 bytes for step 12
+    let mut s = [0u8; 8];
+    ctx.read(&mut s); // Save the first 8 bytes for step 12
 
     // 6: for 𝑖 from 256 − 𝜏 to 255 do
     for i in (256 - tau)..=255 {
@@ -113,14 +113,14 @@ pub(crate) fn sample_in_ball<const CTEST: bool>(tau: i32, rho: &[u8]) -> R {
         // 7: (ctx, 𝑗) ← H.Squeeze(ctx, 1)
         let mut j = [i.to_le_bytes()[0]]; // remove timing variability
         if !CTEST {
-            h_ctx.read(&mut j);
+            ctx.read(&mut j);
         }
 
         // 8: while 𝑗 > 𝑖 do
         while usize::from(j[0]) > i {
             //
             // 9: (ctx, 𝑗) ← H.Squeeze(ctx, 1)
-            h_ctx.read(&mut j);
+            ctx.read(&mut j);
 
             // 10: end while
         }
@@ -129,9 +129,9 @@ pub(crate) fn sample_in_ball<const CTEST: bool>(tau: i32, rho: &[u8]) -> R {
         c.0[i] = c.0[usize::from(j[0])];
 
         // 12: c_j ← (−1)^{h[i+τ−256]}
-        // `h` holds the bytes of step 4; bit n of step 5's bit string is bit n mod 8 of `h[n / 8]`
+        // `s` holds the bytes of step 4; bit n of the bit string h is bit n mod 8 of `s[n / 8]`
         let index = i + tau - 256;
-        let bite = h[index >> 3];
+        let bite = s[index >> 3];
         let shifted = bite >> (index & 0x07);
         c.0[usize::from(j[0])] = 1 - 2 * i32::from(shifted & 0x01);
 
@@ -170,16 +170,16 @@ pub(crate) fn rej_ntt_poly<const CTEST: bool>(rhos: [&[u8]; 3], a_hat: &mut T) {
 
     // 2: ctx ← G.Init()
     // 3: ctx ← G.Absorb(ctx, ρ)    ▷ `rhos` holds the seed in three parts, absorbed in order
-    let mut xof = g128_xof(&rhos);
+    let mut ctx = g128_xof(&rhos);
 
     // 4: while j < 256 do
     while j < 256 {
         //
         // 5: (ctx, 𝑠) ← G.Squeeze(ctx, 3)
         // 6: â[j] ← CoeffFromThreeBytes(s[0], s[1], s[2])
-        let mut h5 = [0u8; 3];
-        xof.read(&mut h5);
-        let a_hat_j = coeff_from_three_bytes::<CTEST>(h5); // gets a result
+        let mut s = [0u8; 3];
+        ctx.read(&mut s);
+        let a_hat_j = coeff_from_three_bytes::<CTEST>(s); // gets a result
 
         // 7: if â[j] ≠ ⊥ then
         if let Ok(res) = a_hat_j {
@@ -309,18 +309,18 @@ pub(crate) fn expand_a<const CTEST: bool, const K: usize, const L: usize>(
 }
 
 
-/// Adds row `r` of `Â ∘ u_hat`, for `Â ← ExpandA(ρ)`, to `w_hat`, as `mat_vec_mul_into()` does. The
+/// Adds row `r` of `Â ∘ v_hat`, for `Â ← ExpandA(ρ)`, to `w_hat`, as `mat_vec_mul_into()` does. The
 /// matrix is sampled one element at a time, so that it is never on the stack as a whole.
 #[allow(clippy::cast_possible_truncation)] // s and r as u8
 pub(crate) fn expand_a_mul<const CTEST: bool, const L: usize>(
-    rho: &[u8; 32], r: usize, u_hat: &[T; L], w_hat: &mut [T; 1],
+    rho: &[u8; 32], r: usize, v_hat: &[T; L], w_hat: &mut [T; 1],
 ) {
     let mut a_hat = [[T0]];
-    for (s, u) in u_hat.iter().enumerate() {
+    for (s, v) in v_hat.iter().enumerate() {
         //
         // Â[r,s] ← RejNTTPoly(ρ′), as in steps 3 and 4 of Algorithm 32
         rej_ntt_poly::<CTEST>([&rho[..], &[s as u8], &[r as u8]], &mut a_hat[0][0]);
-        mat_vec_mul_into(&a_hat, core::array::from_ref(u), w_hat);
+        mat_vec_mul_into(&a_hat, core::array::from_ref(v), w_hat);
     }
 }
 
@@ -355,7 +355,7 @@ pub(crate) fn expand_s<const CTEST: bool, const K: usize, const L: usize>(
         rej_bounded_poly::<CTEST>(eta, [rho, &[(r + L) as u8], &[0]], &mut s2[r]);
     }
 
-    // 7: return (s_1 , s_2) (written in place)
+    // 7: return (s1, s2) (written in place)
     debug_assert!(s1.iter().all(|r| is_in_range(r, eta, eta)), "Alg 33: s1 out of range");
     debug_assert!(s2.iter().all(|r| is_in_range(r, eta, eta)), "Alg 33: s2 out of range");
 }

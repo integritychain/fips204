@@ -244,7 +244,7 @@ pub(crate) fn bit_unpack(v: &[u8], a: i32, b: i32, w_out: &mut R) {
     // 5: end for
     // 6: return 𝑤
 
-    let bitlen = bit_length(a + b).try_into().expect("Alg 19: try_into fail");
+    let c = bit_length(a + b).try_into().expect("Alg 19: try_into fail");
     let mut temp = 0i32;
     let mut r_index = 0;
     let mut bit_index = 0;
@@ -252,20 +252,20 @@ pub(crate) fn bit_unpack(v: &[u8], a: i32, b: i32, w_out: &mut R) {
     for byte in v {
         temp |= i32::from(*byte) << bit_index;
         bit_index += 8;
-        while bit_index >= bitlen {
-            let tmask = temp & ((1 << bitlen) - 1);
+        while bit_index >= c {
+            let tmask = temp & ((1 << c) - 1);
             // step 4; `a` = 0 is step 4 of Algorithm 18, with no subtraction from b
             // choice fixed by security parameter, so CT
             w_out.0[r_index] = if a == 0 { tmask } else { b - tmask };
-            bit_index -= bitlen;
-            temp >>= bitlen;
+            bit_index -= c;
+            temp >>= c;
             r_index += 1;
         }
     }
 
     // Any input is in range for the `a` and `b` of this crate, so this is only asserted: it branches
     // on `w`, which can be secret
-    let bot = i32::abs(b - (1 << bitlen) + 1); // b − 2^c + 1 (as abs)
+    let bot = i32::abs(b - (1 << c) + 1); // b − 2^c + 1 (as abs)
     debug_assert!(is_in_range(w_out, bot, b), "Alg 19: w out of range");
 }
 
@@ -284,11 +284,11 @@ pub(crate) fn bit_unpack(v: &[u8], a: i32, b: i32, w_out: &mut R) {
 ///             Security parameters `ω` (omega) and k must sum to be less than 256. <br>
 /// **Output**: A byte string `y` of length `ω + k`.
 pub(crate) fn hint_bit_pack<const CTEST: bool, const K: usize>(
-    omega: i32, h: &[R; K], y_bytes: &mut [u8],
+    omega: i32, h: &[R; K], y: &mut [u8],
 ) {
     let omega_u = usize::try_from(omega).expect("Alg 20: try_from fail");
     debug_assert!((1..256).contains(&(omega_u + K)), "Alg 20: omega+K out of range");
-    debug_assert_eq!(y_bytes.len(), omega_u + K, "Alg 20: bad output size");
+    debug_assert_eq!(y.len(), omega_u + K, "Alg 20: bad output size");
     debug_assert!(h.iter().all(|r| is_in_range(r, 0, 1)), "Alg 20: h not 0/1");
     debug_assert!(
         h.iter().all(|r| r.0.iter().filter(|&e| *e == 1).sum::<i32>() <= omega),
@@ -296,7 +296,7 @@ pub(crate) fn hint_bit_pack<const CTEST: bool, const K: usize>(
     );
 
     // 1: y ∈ 𝔹^{ω+k} ← 0^{ω+k}
-    y_bytes.fill(0);
+    y.fill(0);
 
     // 2: Index ← 0    ▷ Index for writing the first 𝜔 bytes of 𝑦
     let mut index = 0;
@@ -309,14 +309,14 @@ pub(crate) fn hint_bit_pack<const CTEST: bool, const K: usize>(
             //
             // 5: if h[i]_j ≠ 0 then
             // CT patch path
-            if CTEST && (index > (y_bytes.len() - 1)) {
+            if CTEST && (index > (y.len() - 1)) {
                 continue;
             }
             // CT patch path
             if CTEST || (coeff != 0) {
                 //
                 // 6: y[Index] ← j      ▷ store the locations of the nonzero coefficients in h[i]
-                y_bytes[index] = j.to_le_bytes()[0]; // ...bytes()[0] for clippy benefit
+                y[index] = j.to_le_bytes()[0]; // ...bytes()[0] for clippy benefit
 
                 // 7: Index ← Index + 1
                 index += 1;
@@ -328,7 +328,7 @@ pub(crate) fn hint_bit_pack<const CTEST: bool, const K: usize>(
         }
 
         // 10: y[ω + i] ← Index     ▷ after processing 𝐡[𝑖], store the value of Index
-        y_bytes[omega_u + i] = index.to_le_bytes()[0];
+        y[omega_u + i] = index.to_le_bytes()[0];
 
         // 11: end for
     }
@@ -347,11 +347,11 @@ pub(crate) fn hint_bit_pack<const CTEST: bool, const K: usize>(
 /// # Errors
 /// Returns an error on invalid input.
 pub(crate) fn hint_bit_unpack<const K: usize>(
-    omega: i32, y_bytes: &[u8],
+    omega: i32, y: &[u8],
 ) -> Result<[R; K], &'static str> {
     let omega_u = usize::try_from(omega).expect("Alg 21: omega try_into fail");
     debug_assert!((1..256).contains(&(omega_u + K)), "Alg 21: omega+K too large");
-    debug_assert_eq!(y_bytes.len(), omega_u + K, "Alg 21: bad output size");
+    debug_assert_eq!(y.len(), omega_u + K, "Alg 21: bad output size");
 
     // 1: h ∈ R^k_2 ← 0^k
     let mut h: [R; K] = [R0; K];
@@ -363,7 +363,7 @@ pub(crate) fn hint_bit_unpack<const K: usize>(
     for i in 0..K {
         //
         // 4: if y[ω + i] < Index or y[ω + i] > ω then return ⊥    ▷ malformed input
-        if (y_bytes[omega_u + i] < index) || (y_bytes[omega_u + i] > omega.to_le_bytes()[0]) {
+        if (y[omega_u + i] < index) || (y[omega_u + i] > omega.to_le_bytes()[0]) {
             return Err("Alg 21a: returns ⊥ (4)");
 
             // 5: end if
@@ -373,13 +373,13 @@ pub(crate) fn hint_bit_unpack<const K: usize>(
         let first = index;
 
         // 7: while Index < y[ω + i] do    ▷ 𝑦[𝜔 + 𝑖] says how far one can advance Index
-        while index < y_bytes[omega_u + i] {
+        while index < y[omega_u + i] {
             //
             // 8: if Index > First then
             if index > first {
                 //
                 // 9: if 𝑦[Index − 1] ≥ 𝑦[Index] then return ⊥    ▷ malformed input
-                if y_bytes[usize::from(index) - 1] >= y_bytes[usize::from(index)] {
+                if y[usize::from(index) - 1] >= y[usize::from(index)] {
                     // Form required by formal verification: `break`, not `return`
                     break; // ⊥ is returned after the loop
 
@@ -390,7 +390,7 @@ pub(crate) fn hint_bit_unpack<const K: usize>(
             }
             //
             // 12: h[i]_{y[Index]} ← 1    ▷ 𝑦[Index] says which coefficient in 𝐡[𝑖] should be 1
-            h[i].0[y_bytes[index as usize] as usize] = 1;
+            h[i].0[y[index as usize] as usize] = 1;
 
             // 13: Index ← Index + 1
             index += 1;
@@ -398,7 +398,7 @@ pub(crate) fn hint_bit_unpack<const K: usize>(
             // 14: end while
         }
         // Only the `break` of step 9 leaves Index below y[𝜔 + i]
-        ensure!(index >= y_bytes[omega_u + i], "Alg 21a: returns ⊥ (9)");
+        ensure!(index >= y[omega_u + i], "Alg 21a: returns ⊥ (9)");
 
         // 15: end for
     }
@@ -408,7 +408,7 @@ pub(crate) fn hint_bit_unpack<const K: usize>(
     for i in index..omega.to_le_bytes()[0] {
         //
         // 17: if y[i] ≠ 0 then return ⊥    ▷ malformed input
-        if y_bytes[i as usize] != 0 {
+        if y[i as usize] != 0 {
             // Form required by formal verification: a flag, not `return`
             rest_zero = false; // ⊥ is returned after the loop
 

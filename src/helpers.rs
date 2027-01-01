@@ -193,11 +193,11 @@ pub(crate) fn center(w: &mut [R]) {
 /// to `w_hat` (see `ntt_into()`), so step 1, ŵ ← 0^k, is the caller's; `expand_a_mul()` calls this
 /// once for each element of a row.
 ///
-/// **Input**: `k, ℓ ∈ ℕ` (`K`, `L`), `M̂ ∈ T_q^{k×ℓ}` (`a_hat`), `v̂ ∈ T_q^ℓ` (`u_hat`). <br>
+/// **Input**: `k, ℓ ∈ ℕ` (`K`, `L`), `M̂ ∈ T_q^{k×ℓ}` (`cap_m_hat`), `v̂ ∈ T_q^ℓ` (`v_hat`). <br>
 /// **Output**: `ŵ ∈ T_q^k` (`w_hat`), to which the products are added.
 #[inline(never)]
 pub(crate) fn mat_vec_mul_into<const K: usize, const L: usize>(
-    a_hat: &[[T; L]; K], u_hat: &[T; L], w_hat: &mut [T; K],
+    cap_m_hat: &[[T; L]; K], v_hat: &[T; L], w_hat: &mut [T; K],
 ) {
     // 1: ŵ ← 0^k    ▷ left to the caller: the products are added to `w_hat`
     // 2: for i from 0 to k − 1 do
@@ -208,7 +208,7 @@ pub(crate) fn mat_vec_mul_into<const K: usize, const L: usize>(
             // 4: ŵ[i] ← AddNTT(ŵ[i], MultiplyNTT(M̂[i, j], v̂[j]))
             // Algorithms 44 and 45 in one loop: `mont_reduce()` multiplies; the sum is not reduced
             for (n, e) in w_hat[i].0.iter_mut().enumerate() {
-                *e += mont_reduce(i64::from(a_hat[i][j].0[n]) * i64::from(u_hat[j].0[n]));
+                *e += mont_reduce(i64::from(cap_m_hat[i][j].0[n]) * i64::from(v_hat[j].0[n]));
             }
             // 5: end for
         }
@@ -254,7 +254,7 @@ pub(crate) fn infinity_norm<const ROW: usize>(w: &[R; ROW]) -> i32 {
 /// `−2^31·q − q + 1` to `2^31·q − 1`, the range that the assertions accept; `2^31·q` would give
 /// `q`. FIPS 204 includes `2^31·q`, does not say that `t` is signed and bounds the result by `2q`;
 /// NIST's list of potential corrections of 31 July 2026 corrects all three, as here.
-#[allow(clippy::cast_possible_truncation)] // a as i32, res as i32
+#[allow(clippy::cast_possible_truncation)] // a as i32, r as i32
 pub(crate) const fn mont_reduce(a: i64) -> i32 {
     // 1: QINV ← 58728449    ▷ the inverse of q modulo 2^32
     const QINV: i32 = 58_728_449; // (Q * QINV) % 2**32 = 1
@@ -268,13 +268,13 @@ pub(crate) const fn mont_reduce(a: i64) -> i32 {
     // borrow of the full subtraction into a branch on whether the lower half of `a` is zero.
     // Elsewhere the full subtraction stays, as x86-64 vectorizes it and the other form is slower.
     #[cfg(not(target_arch = "xtensa"))]
-    let res = (a - (t as i64).wrapping_mul(Q as i64)) >> 32;
+    let r = (a - (t as i64).wrapping_mul(Q as i64)) >> 32;
     #[cfg(target_arch = "xtensa")]
-    let res = upper_halves(a, t);
-    debug_assert!(res < (Q as i64), "mont_reduce output 1");
-    debug_assert!(-(Q as i64) < res, "mont_reduce output 2");
+    let r = upper_halves(a, t);
+    debug_assert!(r < (Q as i64), "mont_reduce output 1");
+    debug_assert!(-(Q as i64) < r, "mont_reduce output 2");
     // 4: return r
-    res as i32
+    r as i32
 }
 
 

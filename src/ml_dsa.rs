@@ -71,11 +71,11 @@ pub(crate) fn key_gen_internal<
     //
     // 1: (ρ, ρ′, K) ∈ 𝔹^{32} × 𝔹^{64} × 𝔹^{32} ← H(ξ||IntegerToBytes(k,1)||IntegerToBytes(ℓ,1),128)
     // ρ′ and K are wiped when they go out of scope (FIPS 204 §3.6.3); K is copied into sk
-    let mut h2 = Zeroizing::new([0u8; 128]);
-    shake256_wiped([xi, &[K.to_le_bytes()[0]], &[L.to_le_bytes()[0]]], &mut h2[..]);
-    let rho: [u8; 32] = h2[0..32].try_into().expect("Alg 6: try_into fail");
-    let rho_prime: &[u8; 64] = h2[32..96].try_into().expect("Alg 6: try_into fail");
-    let cap_k: &[u8; 32] = h2[96..128].try_into().expect("Alg 6: try_into fail");
+    let mut h1 = Zeroizing::new([0u8; 128]);
+    shake256_wiped([xi, &[K.to_le_bytes()[0]], &[L.to_le_bytes()[0]]], &mut h1[..]);
+    let rho: [u8; 32] = h1[0..32].try_into().expect("Alg 6: try_into fail");
+    let rho_prime: &[u8; 64] = h1[32..96].try_into().expect("Alg 6: try_into fail");
+    let cap_k: &[u8; 32] = h1[96..128].try_into().expect("Alg 6: try_into fail");
 
     // 2:    ▷ expand seed (in the standard this remark on step 1 has a line of its own)
 
@@ -110,8 +110,8 @@ pub(crate) fn key_gen_internal<
 
     // 8: pk ← pkEncode(ρ, t_1)
     // 9: tr ← H(pk, 64)
-    let mut h8 = h256_xof(&[&pk_encode::<K, PK_LEN>(&rho, &t_1)]);
-    h8.read(&mut pk.tr);
+    let mut h9 = h256_xof(&[&pk_encode::<K, PK_LEN>(&rho, &t_1)]);
+    h9.read(&mut pk.tr);
     sk.tr = pk.tr;
 
     // 10: sk ← skEncode(ρ, K, tr, s_1, s_2, t_0)     ▷ K and tr are for use in signing
@@ -222,10 +222,10 @@ pub(crate) fn sign_internal<
     //    computed in a different cryptographic module
     // --> computed by the caller with `mu()` and passed in
 
-    // 7: ρ″ ← H(K || rnd || μ, 64)    ▷ compute private random seed; ρ″ is `rho_prime` here
+    // 7: ρ″ ← H(K || rnd || μ, 64)    ▷ compute private random seed
     // ρ″ is wiped when it goes out of scope (FIPS 204 §3.6.3)
-    let mut rho_prime = Zeroizing::new([0u8; 64]);
-    shake256_wiped([cap_k, rnd, mu], &mut rho_prime[..]);
+    let mut rho_prime_prime = Zeroizing::new([0u8; 64]);
+    shake256_wiped([cap_k, rnd, mu], &mut rho_prime_prime[..]);
 
     // 8: κ ← 0    ▷ initialize counter κ
     // 9: (z, h) ← ⊥    ▷ we will handle ⊥ inline with 'continue'
@@ -233,12 +233,12 @@ pub(crate) fn sign_internal<
     // 31: κ ← κ + ℓ    ▷ increment counter
     for kappa in (0u16..).step_by(L).take(MAX_SIGN_ATTEMPTS) {
         //
-        // From here to step 26, `y`, `w`, `z`, `r0` and `c_t_0` are written where they stay, and so
+        // From here to step 26, `y`, `w`, `z`, `r0` and `ct_0` are written where they stay, and so
         // wiped there when they are dropped; see `ntt_into()`.
         //
         // 11: y ∈ R_q^ℓ ← ExpandMask(ρ″, κ)
         let mut y = [R0; L];
-        expand_mask(gamma1, &rho_prime, kappa, &mut y);
+        expand_mask(gamma1, &rho_prime_prime, kappa, &mut y);
 
         // 12: w ← NTT−1(Â ∘ NTT(y))
         let mut w = [R0; K];
@@ -316,17 +316,17 @@ pub(crate) fn sign_internal<
             // 24: else  ... not needed with 'continue'
         }
 
-        // 25: ⟨⟨ct_0⟩⟩ ← NTT−1(ĉ ∘ t̂_0)    ▷ `c_t_0`
-        let mut c_t_0 = [R0; K];
-        challenge_times(c_hat, t_0_hat, &mut c_t_0);
+        // 25: ⟨⟨ct_0⟩⟩ ← NTT−1(ĉ ∘ t̂_0)
+        let mut ct_0 = [R0; K];
+        challenge_times(c_hat, t_0_hat, &mut ct_0);
 
         // 26: h ← MakeHint(−⟨⟨ct_0⟩⟩, w − ⟨⟨cs_2⟩⟩ + ⟨⟨ct_0⟩⟩)    ▷ Signer’s hint
         let h: [R; K] = core::array::from_fn(|k| {
             R(core::array::from_fn(|n| {
                 make_hint(
                     gamma2,
-                    Q.wrapping_sub(c_t_0[k].0[n]), // no reduce
-                    partial_reduce32(w[k].0[n].wrapping_add(c_t_0[k].0[n])),
+                    Q.wrapping_sub(ct_0[k].0[n]), // no reduce
+                    partial_reduce32(w[k].0[n].wrapping_add(ct_0[k].0[n])),
                 )
             }))
         });
@@ -341,7 +341,7 @@ pub(crate) fn sign_internal<
         // 28: if ||⟨⟨ct_0⟩⟩||∞ ≥ γ2 or the number of 1’s in h is greater than ω, then (z, h) ← ⊥
         // CTEST is used only for constant-time measurements via `dudect`
         if !CTEST
-            && ((infinity_norm(&c_t_0) >= gamma2)
+            && ((infinity_norm(&ct_0) >= gamma2)
                 // Form required by formal verification: `fold()`, not `map().sum()`
                 || (h.iter().fold(0, |n, h_i| n + h_i.0.iter().sum::<i32>()) > omega))
         {
@@ -456,9 +456,9 @@ pub(crate) fn verify_internal<
     // 11:    ▷ UseHint is applied componentwise (see explanatory text in Section 7.4)
 
     // 12: c̃′ ← H(μ||w1Encode(w′_1), λ/4)    ▷ hash it; this should match c̃
-    let mut tmp = [0u8; W1_LEN];
-    w1_encode::<K>(gamma2, &wp_1, &mut tmp);
-    let mut h12 = h256_xof(&[mu, &tmp]);
+    let mut w1_tilde_p = [0u8; W1_LEN];
+    w1_encode::<K>(gamma2, &wp_1, &mut w1_tilde_p);
+    let mut h12 = h256_xof(&[mu, &w1_tilde_p]);
     let mut c_tilde_p = [0u8; LAMBDA_DIV4];
     h12.read(&mut c_tilde_p);
 
